@@ -16,7 +16,7 @@ use std::path::PathBuf;
 
 use lumen_core::layout::grid_size;
 use lumen_openrgb::{
-    parse_controller, Client, ConnectOptions, Controller, Error, ZoneType, COLOR_MODE_PER_LED, MODE_FLAG_HAS_PER_LED_COLOR,
+    parse_controller, Client, ConnectOptions, Controller, Error, Zone, ZoneType, COLOR_MODE_PER_LED, MODE_FLAG_HAS_PER_LED_COLOR,
 };
 use serde::Serialize;
 
@@ -84,6 +84,10 @@ pub struct ZoneReport {
     pub name: String,
     pub kind: String,
     pub leds: u32,
+    /// The fewest and most LEDs the zone can have. They differ when the zone can be resized,
+    /// as an addressable lighting header can.
+    pub min_leds: u32,
+    pub max_leds: u32,
     pub first_led: u32,
     pub matrix: Option<MatrixReport>,
     pub segments: Vec<String>,
@@ -95,6 +99,9 @@ pub struct LayoutReport {
     pub grid_height: u32,
     /// LEDs whose position OpenLumen had to invent because no zone or matrix map placed them.
     pub spare_row_leds: usize,
+    /// Unnamed LED slots that a matrix map leaves out (a keyboard with fewer keys than slots).
+    /// They keep their place in the list but are drawn on top of a real LED.
+    pub unused_slots: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -231,7 +238,7 @@ pub fn analyse(controllers: &[Controller]) -> (Vec<DeviceReport>, Vec<Finding>) 
         let mut note = |level: Level, message: String| findings.push(Finding { level, device: Some(who.clone()), message });
 
         let n = c.leds.len();
-        let (points, spare) = derive_layout_counted(c);
+        let (points, spare, unused) = derive_layout_counted(c);
         let (grid_w, grid_h) = grid_size(&points);
         let usable = n > 0;
         let active = usize::try_from(c.active_mode).ok().and_then(|i| c.modes.get(i));
@@ -240,12 +247,36 @@ pub fn analyse(controllers: &[Controller]) -> (Vec<DeviceReport>, Vec<Finding>) 
             note(Level::Warning, "It has no name. OpenLumen cannot tell it apart from other devices reliably.".into());
         }
 
+        // Zones that are empty now but can hold LEDs: addressable lighting headers start at 0.
+        let resizable: Vec<&Zone> = c.zones.iter().filter(|z| z.leds_count == 0 && z.leds_max > 0).collect();
+        let resize_note = |zones: &[&Zone]| {
+            let names: Vec<String> = zones.iter().map(|z| format!("\"{}\"", z.name)).collect();
+            let most = zones.iter().map(|z| z.leds_max).max().unwrap_or(0);
+            format!(
+                "These zones have 0 LEDs but can be resized: {} (up to {most} LEDs each). Addressable lighting headers start at 0 until OpenRGB is told how many LEDs are plugged in. Set each zone's size in OpenRGB (https://openrgb.org/resize.html).",
+                names.join(", ")
+            )
+        };
+
         if !usable {
-            note(
-                Level::Warning,
-                "It reports no LEDs, so OpenLumen skips it: there is nothing to light. If OpenRGB's own window shows LEDs for it, this is a bug worth reporting.".into(),
-            );
+            if resizable.is_empty() {
+                note(
+                    Level::Warning,
+                    "It reports no LEDs, so OpenLumen skips it: there is nothing to light. If OpenRGB's own window shows LEDs for it, this is a bug worth reporting.".into(),
+                );
+            } else {
+                note(
+                    Level::Warning,
+                    format!(
+                        "It lists no LEDs yet, so OpenLumen skips it for now. {} OpenLumen sees them once they have a size.",
+                        resize_note(&resizable)
+                    ),
+                );
+            }
         } else {
+            if !resizable.is_empty() {
+                note(Level::Info, resize_note(&resizable));
+            }
             if id != format!("{BACKEND}:{}", slug(&c.name)) {
                 note(
                     Level::Info,
@@ -273,10 +304,31 @@ pub fn analyse(controllers: &[Controller]) -> (Vec<DeviceReport>, Vec<Finding>) 
                     let count = (z.leds_count as usize).min(n - start);
                     let placed: HashSet<u32> = m.map.iter().copied().filter(|&cell| cell != u32::MAX && (cell as usize) < count).collect();
                     if placed.len() < count {
-                        note(
-                            Level::Warning,
-                            format!("Zone \"{}\": its {}x{} map places only {} of {count} LEDs.", z.name, m.width, m.height, placed.len()),
-                        );
+                        let missing: Vec<usize> = (0..count).filter(|&local| !placed.contains(&(local as u32))).collect();
+                        let unnamed = missing.iter().filter(|&&local| c.leds[start + local].name.trim().is_empty()).count();
+                        let named = missing.len() - unnamed;
+                        if named > 0 {
+                            note(
+                                Level::Warning,
+                                format!(
+                                    "Zone \"{}\": its {}x{} map places only {} of {count} LEDs, and {named} of the missing ones have names, so they are real LEDs that lose their position.",
+                                    z.name,
+                                    m.width,
+                                    m.height,
+                                    placed.len()
+                                ),
+                            );
+                        }
+                        if unnamed > 0 && !placed.is_empty() {
+                            let noun = if unnamed == 1 { "slot" } else { "slots" };
+                            note(
+                                Level::Info,
+                                format!(
+                                    "Zone \"{}\": its map leaves out {unnamed} unnamed LED {noun}. They look like unused slots (the device has fewer keys than LED slots). OpenLumen keeps them in the list and draws them on top of a real LED.",
+                                    z.name
+                                ),
+                            );
+                        }
                     }
                 }
                 segment_total += z.segments.len();
@@ -347,6 +399,8 @@ pub fn analyse(controllers: &[Controller]) -> (Vec<DeviceReport>, Vec<Finding>) 
                     name: z.name.clone(),
                     kind: zone_kind(z.zone_type),
                     leds: z.leds_count,
+                    min_leds: z.leds_min,
+                    max_leds: z.leds_max,
                     first_led: z.start_idx,
                     matrix: z.matrix.as_ref().map(|m| MatrixReport {
                         width: m.width,
@@ -356,7 +410,7 @@ pub fn analyse(controllers: &[Controller]) -> (Vec<DeviceReport>, Vec<Finding>) 
                     segments: z.segments.iter().map(|s| s.name.clone()).collect(),
                 })
                 .collect(),
-            layout: LayoutReport { grid_width: grid_w as u32, grid_height: grid_h as u32, spare_row_leds: spare },
+            layout: LayoutReport { grid_width: grid_w as u32, grid_height: grid_h as u32, spare_row_leds: spare, unused_slots: unused },
             led_names: c.leds.iter().map(|l| l.name.clone()).collect(),
             raw_hex: None,
         });
@@ -395,26 +449,22 @@ pub fn global_findings(server_protocol: u32, protocol_used: u32, listed: usize, 
     out
 }
 
-/// Notes what is missing from the whole list. The usual case on Windows: every listed device
-/// is on USB and no RAM or motherboard shows up, because OpenRGB's SMBus access is not working.
+/// Notes what is missing from the whole list. The usual case on Windows: USB devices are
+/// listed but no RAM is, because OpenRGB's SMBus access is not working. A motherboard does not
+/// count as proof that SMBus works: many are reached over USB instead.
 pub fn coverage_findings(devices: &[DeviceReport]) -> Vec<Finding> {
-    let has = |kind: &str| devices.iter().any(|d| d.kind == kind);
-    if devices.is_empty() || has("dram") || has("motherboard") {
+    if devices.is_empty() || devices.iter().any(|d| d.bus == "i2c" || d.kind == "dram") {
         return Vec::new();
     }
-    let all_usb = devices.iter().all(|d| d.bus == "hid");
-    let what = if all_usb {
-        format!("All {} listed devices are on HID/USB, and none is on I2C/SMBus. None is RAM or a motherboard.", devices.len())
-    } else {
-        "None of the listed devices is RAM or a motherboard.".to_string()
-    };
     vec![Finding {
         level: Level::Info,
         device: None,
         message: format!(
-            "{what} If your PC has RGB RAM or lighting on its motherboard, OpenRGB is not reaching them, so OpenLumen cannot either. \
-             On Windows that usually means OpenRGB's SMBus driver is not working: run OpenRGB as administrator, read its Log Console for driver errors, \
-             and check whether Windows Security quarantined the driver. Some RAM only shows up after the maker's own app (for example MSI Center) has been run once."
+            "None of the {} listed devices is RAM, and none is on I2C/SMBus. If your PC has RGB RAM, OpenRGB is not reaching it, so OpenLumen cannot either. \
+             A motherboard can be listed without RAM working, because many are reached over USB. \
+             On Windows missing RAM usually means OpenRGB's SMBus driver is not working: run OpenRGB as administrator, read its log for driver errors, \
+             and check whether Windows Security quarantined the driver. Some RAM only shows up after the maker's own app (for example MSI Center) has been run once.",
+            devices.len()
         ),
     }]
 }
@@ -565,7 +615,16 @@ pub fn render_text(r: &Report) -> String {
         }
         for z in &d.zones {
             let shape = z.matrix.as_ref().map_or(String::new(), |m| format!(" {}x{} map", m.width, m.height));
-            s.push_str(&format!("    zone \"{}\": {}{}, {} from #{}\n", z.name, z.kind, shape, count(z.leds as usize, "LED"), z.first_led));
+            let size = if z.min_leds != z.max_leds { format!(" (can be resized, {}..{})", z.min_leds, z.max_leds) } else { String::new() };
+            s.push_str(&format!(
+                "    zone \"{}\": {}{}, {} from #{}{}\n",
+                z.name,
+                z.kind,
+                shape,
+                count(z.leds as usize, "LED"),
+                z.first_led,
+                size
+            ));
         }
         s.push('\n');
     }
@@ -831,30 +890,69 @@ mod tests {
     }
 
     #[test]
-    fn a_list_of_only_usb_devices_gets_the_missing_ram_and_motherboard_note() {
+    fn a_list_of_only_usb_devices_gets_the_missing_ram_note() {
         let (devices, _) = analyse(&[on_bus(0, "Keyboard", 5, "HID: a"), on_bus(1, "Mouse", 6, "HID: b")]);
         let notes = coverage_findings(&devices);
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].level, Level::Info);
         assert!(notes[0].device.is_none());
-        assert!(notes[0].message.contains("All 2 listed devices are on HID/USB, and none is on I2C/SMBus"));
+        assert!(notes[0].message.contains("None of the 2 listed devices is RAM, and none is on I2C/SMBus"));
         assert!(notes[0].message.contains("run OpenRGB as administrator"));
     }
 
     #[test]
-    fn a_mixed_list_without_ram_or_motherboard_gets_the_shorter_note() {
-        let (devices, _) = analyse(&[on_bus(0, "Keyboard", 5, "HID: a"), on_bus(1, "Graphics card", 2, "I2C: gpu bus, address 0x29")]);
-        let notes = coverage_findings(&devices);
-        assert_eq!(notes.len(), 1);
-        assert!(notes[0].message.starts_with("None of the listed devices is RAM or a motherboard."));
+    fn a_motherboard_over_usb_does_not_hide_the_missing_ram() {
+        // Real case: an MSI board is listed over USB (HID) while the RAM, which needs SMBus, is not.
+        let (devices, _) = analyse(&[on_bus(0, "Mouse", 6, "HID: a"), on_bus(1, "MSI MYSTIC LIGHT", 0, "HID: b")]);
+        assert_eq!(coverage_findings(&devices).len(), 1);
+        assert!(coverage_findings(&devices)[0].message.contains("A motherboard can be listed without RAM working"));
     }
 
     #[test]
-    fn ram_or_a_motherboard_in_the_list_means_no_note() {
-        for kind in [1, 0] {
-            let (devices, _) = analyse(&[on_bus(0, "Keyboard", 5, "HID: a"), on_bus(1, "Board or RAM", kind, "I2C: bus, address 0x58")]);
-            assert!(coverage_findings(&devices).is_empty(), "device type {kind}");
-        }
+    fn anything_on_i2c_or_any_ram_means_no_note() {
+        let (gpu, _) = analyse(&[on_bus(0, "Keyboard", 5, "HID: a"), on_bus(1, "Graphics card", 2, "I2C: gpu bus, address 0x29")]);
+        assert!(coverage_findings(&gpu).is_empty(), "something on I2C shows SMBus works");
+        let (ram, _) = analyse(&[on_bus(0, "Keyboard", 5, "HID: a"), on_bus(1, "RAM", 1, "I2C: bus, address 0x58")]);
+        assert!(coverage_findings(&ram).is_empty());
         assert!(coverage_findings(&[]).is_empty(), "an empty list has its own finding");
+    }
+
+    #[test]
+    fn unnamed_slots_that_a_map_leaves_out_are_info_not_a_warning() {
+        // Like a real keyboard: more LED slots than keys. The two unnamed slots are not keys.
+        let map = MatrixMap { height: 1, width: 2, map: vec![0, 1] };
+        let mut c = ctrl(0, "Slots", vec![zone("Keys", ZoneType::Matrix, 4, 0, Some(map))], 4);
+        c.leds[2].name = String::new();
+        c.leds[3].name = String::new();
+        let (devices, findings) = analyse(&[c]);
+        assert_eq!((devices[0].layout.spare_row_leds, devices[0].layout.unused_slots), (0, 2));
+        assert!(mentions(&findings, "leaves out 2 unnamed LED slots"));
+        assert_eq!(worst(&findings), Some(Level::Info), "{findings:?}");
+        assert_eq!((devices[0].layout.grid_width, devices[0].layout.grid_height), (2, 1));
+    }
+
+    #[test]
+    fn empty_resizable_zones_explain_how_to_set_their_size() {
+        // Real case: an MSI board lists its addressable headers with 0 LEDs each.
+        let mut board = ctrl(0, "MSI MYSTIC LIGHT", vec![], 0);
+        for name in ["JARGB 1", "JARGB 2"] {
+            let mut z = zone(name, ZoneType::Linear, 0, 0, None);
+            z.leds_max = 240;
+            board.zones.push(z);
+        }
+        let (devices, findings) = analyse(&[board]);
+        assert!(!devices[0].usable);
+        assert_eq!((devices[0].zones[0].min_leds, devices[0].zones[0].max_leds), (0, 240));
+        assert!(mentions(&findings, "can be resized: \"JARGB 1\", \"JARGB 2\" (up to 240 LEDs each)"));
+        assert!(mentions(&findings, "openrgb.org/resize"));
+        assert!(!mentions(&findings, "this is a bug worth reporting"), "the zones explain why there are no LEDs");
+    }
+
+    #[test]
+    fn a_device_with_no_leds_and_nothing_resizable_keeps_the_plain_message() {
+        let mut c = ctrl(0, "Empty", vec![zone("Z", ZoneType::Linear, 0, 0, None)], 0);
+        c.zones[0].leds_max = 0;
+        let (_, findings) = analyse(&[c]);
+        assert!(mentions(&findings, "bug worth reporting"));
     }
 }

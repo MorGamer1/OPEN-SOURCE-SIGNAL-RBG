@@ -110,8 +110,13 @@ administrator and its low-level driver to load. Start there. Read OpenRGB's Log 
 driver errors, and check whether Windows Security quarantined the driver. Some RAM kits only
 appear after the maker's own software (for example MSI Center) has been run once. OpenRGB's
 [FAQ](https://openrgb-wiki.readthedocs.io/en/latest/Frequently-Asked-Questions/) covers the
-basics, but its driver advice may be out of date. The probe says "All N listed devices are on
-HID/USB" when this is what is happening.
+basics, but its driver advice may be out of date. The probe says "None of the N listed devices
+is RAM, and none is on I2C/SMBus" when this is what is happening.
+
+**A motherboard is listed but has 0 LEDs.** Addressable headers (for example `JARGB 1`) start at
+0 LEDs until OpenRGB is told how many are plugged in. Set each zone's size in OpenRGB first, using
+its [resize guide](https://openrgb.org/resize.html). OpenLumen skips a device until it has LEDs,
+and the probe says which zones can be resized.
 
 ## Using it
 

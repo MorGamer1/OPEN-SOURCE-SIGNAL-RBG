@@ -90,12 +90,19 @@ pub fn derive_layout(c: &Controller) -> Vec<LedPoint> {
     derive_layout_counted(c).0
 }
 
-/// Like [`derive_layout`], and also says how many LEDs no zone (or matrix map) accounted for.
-/// Those sit on a spare row, so their positions are made up rather than reported by the device.
-pub fn derive_layout_counted(c: &Controller) -> (Vec<LedPoint>, usize) {
+/// Like [`derive_layout`], and also returns two counts:
+///
+/// * `spare`: LEDs that no zone (or matrix map) accounted for. They sit on a spare row, so their
+///   positions are made up rather than reported by the device.
+/// * `unused`: unnamed LED slots that a matrix map leaves out. A keyboard can have more LED slots
+///   than keys (a real ISO keyboard reports 132 slots for 105 keys). The device still wants a
+///   colour for every slot, so they stay in the list, but each one is stacked on a real LED of
+///   its zone instead of getting a row of its own.
+pub fn derive_layout_counted(c: &Controller) -> (Vec<LedPoint>, usize, usize) {
     let n = c.leds.len();
     let mut points: Vec<Option<LedPoint>> = vec![None; n];
     let mut y = 0.0f32;
+    let mut unused = 0;
 
     for zone in &c.zones {
         let start = zone.start_idx as usize;
@@ -143,6 +150,17 @@ pub fn derive_layout_counted(c: &Controller) -> (Vec<LedPoint>, usize) {
                 }
             },
         };
+        // Slots the map leaves out and that have no name are not keys. Stack them on a real LED.
+        if zone.matrix.as_ref().is_some_and(|m| m.width > 0 && m.height > 0) {
+            if let Some(anchor) = (0..count).find_map(|local| points[start + local]) {
+                for (slot, led) in points[start..start + count].iter_mut().zip(&c.leds[start..start + count]) {
+                    if slot.is_none() && led.name.trim().is_empty() {
+                        *slot = Some(anchor);
+                        unused += 1;
+                    }
+                }
+            }
+        }
         y += height + 1.0;
     }
 
@@ -160,7 +178,7 @@ pub fn derive_layout_counted(c: &Controller) -> (Vec<LedPoint>, usize) {
             })
         })
         .collect();
-    (points, spare_count)
+    (points, spare_count, unused)
 }
 
 #[cfg(test)]
@@ -342,5 +360,46 @@ mod tests {
         assert_eq!(line(3), vec![pt(0.0, 0.0), pt(1.0, 0.0), pt(2.0, 0.0)]);
         assert_eq!(grid(2, 2), vec![pt(0.0, 0.0), pt(1.0, 0.0), pt(0.0, 1.0), pt(1.0, 1.0)]);
         assert_eq!(ring(12).0.len(), 12);
+    }
+
+    #[test]
+    fn an_iso_keyboard_with_more_led_slots_than_keys_keeps_its_footprint() {
+        // Shaped like a real Razer ISO keyboard report: 132 LED slots in a 22 x 6 matrix, 105 of
+        // them real keys with names. The other 27 are unnamed slots that the map does not use.
+        let mut map = vec![u32::MAX; 22 * 6];
+        for (cell, key) in map.iter_mut().zip(0..105u32) {
+            *cell = key;
+        }
+        let matrix = MatrixMap { height: 6, width: 22, map };
+        let mut c = ctrl("ISO Keyboard", vec![zone("Keyboard", ZoneType::Matrix, 132, 0, Some(matrix))], 132);
+        for led in c.leds.iter_mut().skip(105) {
+            led.name = String::new();
+        }
+        let (points, spare, unused) = derive_layout_counted(&c);
+        assert_eq!((spare, unused), (0, 27));
+        assert_eq!(lumen_core::layout::grid_size(&points), (22.0, 5.0), "the footprint is the keys, not the empty slots");
+        assert_eq!(points.len(), 132, "every slot keeps a position, so a colour is still sent for it");
+        assert!(points[105..].iter().all(|p| *p == points[0]), "unused slots sit on a real LED");
+    }
+
+    #[test]
+    fn named_leds_that_a_map_leaves_out_still_go_to_the_spare_row() {
+        let map = MatrixMap { height: 1, width: 2, map: vec![0, 1] };
+        let c = ctrl("Short Map", vec![zone("Z", ZoneType::Matrix, 4, 0, Some(map))], 4); // named L0..L3
+        let (points, spare, unused) = derive_layout_counted(&c);
+        assert_eq!((spare, unused), (2, 0), "real LEDs that lose their place are not hidden");
+        assert_eq!(points.len(), 4);
+    }
+
+    #[test]
+    fn unnamed_leds_in_a_zone_without_a_map_are_not_treated_as_unused() {
+        // No map means no claim that a slot is empty: it stays where the zone puts it.
+        let mut c = ctrl("Strip", vec![zone("Z", ZoneType::Linear, 3, 0, None)], 3);
+        for led in c.leds.iter_mut() {
+            led.name = String::new();
+        }
+        let (points, spare, unused) = derive_layout_counted(&c);
+        assert_eq!((spare, unused), (0, 0));
+        assert_eq!(points, vec![pt(0.0, 0.0), pt(1.0, 0.0), pt(2.0, 0.0)]);
     }
 }
