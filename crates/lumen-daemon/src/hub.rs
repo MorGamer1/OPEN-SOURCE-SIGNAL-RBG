@@ -11,6 +11,15 @@ use lumen_core::{LedPoint, Rgb};
 use serde::Serialize;
 use tokio::sync::{broadcast, watch, Notify};
 
+/// One zone of a device (a lighting header, a keyboard matrix, a logo): a run of its LEDs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ZoneRef {
+    pub name: String,
+    /// The first LED of the zone, counted from 0 in the device's own order.
+    pub first: usize,
+    pub count: usize,
+}
+
 /// The physical device a hub device belongs to. A device is either a whole controller or one
 /// part of a controller that was split (see `config::PartConfig`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -19,6 +28,8 @@ pub struct ControllerRef {
     pub name: String,
     /// How many LEDs the whole controller has.
     pub leds: usize,
+    /// Its zones that have LEDs, so a person can see which LEDs belong to which header.
+    pub zones: Vec<ZoneRef>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

@@ -6,7 +6,7 @@ import { formatParts, parseParts } from '../lib/parts';
 import { describeError } from '../state/toasts';
 import { Field } from './ui';
 
-const EXAMPLE = 'Fan 1, 0, 16, ring\nFan 2, 16, 16, ring\nStrip, 32, 30, strip';
+const EXAMPLE = 'Fan 1, 1, 16, ring\nFan 2, 17, 32, ring\nStrip, 33, 62, strip';
 
 /**
  * Splits a device into parts. A lighting header drives a whole chain (fans, a cooler, a strip) as
@@ -40,7 +40,7 @@ export function PartsEditor({ controller, parts }: { controller: ControllerRef; 
   };
 
   const onApply = () => {
-    const result = parseParts(text);
+    const result = parseParts(text, controller.leds);
     if (!result.ok) {
       setError(result.error);
       return;
@@ -53,9 +53,14 @@ export function PartsEditor({ controller, parts }: { controller: ControllerRef; 
     <section aria-label="Parts of this device" className="grid gap-3 border-t border-hairline pt-4">
       <h3 className="font-medium">Parts</h3>
       <p className="text-meta text-muted">
-        {controller.name} has {plural(controller.leds, 'LED')}, counted from 0 in the order it lists them. Split it into the fans and strips plugged into it: one part per
-        line, as name, first LED, how many LEDs, ring or strip.
+        {controller.name} has {plural(controller.leds, 'LED')}, numbered 1 to {controller.leds} along its headers. Split it into the fans and strips plugged into it: one
+        part per line, as name, first LED, last LED, ring or strip.
       </p>
+      {controller.zones.length > 1 && (
+        <p className="text-meta text-muted">
+          Its headers: {controller.zones.map((z) => `${z.name} ${z.first + 1} to ${z.first + z.count}`).join(', ')}.
+        </p>
+      )}
       <Field label="One part per line">
         {(id) => (
           <textarea

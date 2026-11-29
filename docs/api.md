@@ -62,7 +62,7 @@ percent-encode it (`%3A`).
       "placement": { "x": 96, "y": 64, "scale": 5 },
       "enabled": true,
       "brightness": 1.0,
-      "controller": { "id": "openrgb:corsair-k70", "name": "Corsair K70", "leds": 108 }
+      "controller": { "id": "openrgb:corsair-k70", "name": "Corsair K70", "leds": 108, "zones": [{ "name": "Keyboard", "first": 0, "count": 108 }] }
     }
   ],
   "splits": {},
@@ -86,7 +86,7 @@ percent-encode it (`%3A`).
 | `devices[].grid` | Size of that grid in cells. |
 | `devices[].placement` | Where the device sits on the canvas: top-left corner `x`, `y` in canvas pixels, and `scale`, canvas pixels per grid cell. |
 | `devices[].kind` | `keyboard`, `mouse`, `cooler`, `ledstrip`, `motherboard`, `gpu`, `dram`, ... |
-| `devices[].controller` | The whole device this one belongs to (its `id`, `name` and total `leds`). For an unsplit device it is the device itself; for a part it is the device that was split. `null` for virtual devices, which cannot be split. |
+| `devices[].controller` | The whole device this one belongs to (its `id`, `name` and total `leds`). For an unsplit device it is the device itself; for a part it is the device that was split. `zones` lists its zones that have LEDs (a lighting header, a keyboard matrix, ...) with their `first` LED (from 0) and `count`. `null` for virtual devices, which cannot be split. |
 | `splits` | Devices that are split into parts, keyed by the id of the device that is split. Each value is the list of parts as it was sent. |
 | `settings.device_fps` | Most updates per second any one device receives, 1 to 120. |
 | `backends[].state` | `connecting`, `connected` or `error`. `message` explains an error. `address` is `null` for virtual devices. |
@@ -154,7 +154,8 @@ curl -X PUT localhost:7878/api/splits/openrgb:msi-mystic-light -H 'content-type:
 ```
 
 `{id}` is the `controller.id` of a device. `first` counts from 0 in the order the device lists
-its LEDs; `shape` is `strip` (a row, the default) or `ring` (a circle). Each part becomes a device
+its LEDs (the UI shows them numbered from 1, both ends counting: `Fan 1, 1, 16` is `first` 0,
+`count` 16); `shape` is `strip` (a row, the default) or `ring` (a circle). Each part becomes a device
 of its own, with the id `<device id>~<name as a slug>` (for example
 `openrgb:msi-mystic-light~fan-1`) and the name `<device name> / <part name>`. Its placement,
 brightness and on/off state are kept by that id like any other device's. LEDs that no part covers

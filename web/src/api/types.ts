@@ -52,12 +52,22 @@ export interface PartConfig {
   shape: PartShape;
 }
 
+/** A zone of a device (a lighting header, a keyboard matrix, ...): a run of its LEDs. */
+export interface ZoneRef {
+  name: string;
+  /** First LED of the zone, counted from 0. */
+  first: number;
+  count: number;
+}
+
 /** The whole device a part (or an unsplit device) belongs to. */
 export interface ControllerRef {
   id: string;
   name: string;
   /** LEDs in the whole device. */
   leds: number;
+  /** Its zones that have LEDs. */
+  zones: ZoneRef[];
 }
 
 export interface Device {

@@ -23,7 +23,7 @@ use tokio::sync::{broadcast, watch, Notify};
 use super::layout::{assign_ids, derive_layout, part_layout, slug};
 use super::{Splits, State, StatusHandle};
 use crate::config::{validate_parts, PartConfig};
-use crate::hub::{ControllerRef, DeviceInfo, Hub};
+use crate::hub::{ControllerRef, DeviceInfo, Hub, ZoneRef};
 
 const MIN_BACKOFF: Duration = Duration::from_millis(500);
 const MAX_BACKOFF: Duration = Duration::from_secs(10);
@@ -148,7 +148,13 @@ async fn serve(
 /// whole when it has no parts (or its saved parts no longer fit the device).
 fn plan(backend: &str, id: &str, c: &Controller, splits: &BTreeMap<String, Vec<PartConfig>>) -> Vec<Planned> {
     let n = c.leds.len();
-    let controller = ControllerRef { id: id.to_string(), name: c.name.clone(), leds: n };
+    let zones = c
+        .zones
+        .iter()
+        .filter(|z| z.leds_count > 0)
+        .map(|z| ZoneRef { name: z.name.clone(), first: z.start_idx as usize, count: z.leds_count as usize })
+        .collect();
+    let controller = ControllerRef { id: id.to_string(), name: c.name.clone(), leds: n, zones };
     let device = |id: String, name: String, leds: Vec<LedPoint>| DeviceInfo {
         id,
         name,

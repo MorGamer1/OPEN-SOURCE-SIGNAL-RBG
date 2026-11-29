@@ -668,7 +668,17 @@ async fn a_device_can_be_split_into_parts_that_feed_one_frame() {
     let rest = device(&state, "rig:test-keyboard~rest").unwrap();
     assert_eq!((keys["leds"].as_array().unwrap().len(), rest["leds"].as_array().unwrap().len()), (5, 5));
     assert_eq!(keys["name"], "Test Keyboard / Keys");
-    assert_eq!(keys["controller"], json!({"id": "rig:test-keyboard", "name": "Test Keyboard", "leds": 10}));
+    assert_eq!(
+        keys["controller"],
+        json!({
+            "id": "rig:test-keyboard", "name": "Test Keyboard", "leds": 10,
+            "zones": [
+                {"name": "Keys", "first": 0, "count": 5},
+                {"name": "Logo", "first": 5, "count": 1},
+                {"name": "Edge", "first": 6, "count": 4},
+            ],
+        })
+    );
     assert_eq!(keys["leds"][4], json!({"x": 4.0, "y": 0.0}), "a strip part is a row");
     assert_ne!(rest["leds"][1]["y"], json!(0.0), "a ring part is a circle");
     assert_eq!(state["splits"]["rig:test-keyboard"].as_array().unwrap().len(), 2, "the state tells the UI what is split");

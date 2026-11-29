@@ -122,17 +122,19 @@ and the probe says which zones can be resized.
 
 A lighting header on a motherboard drives a whole chain as one long list of LEDs. In the UI,
 select the device and use **Parts** (right side, under the device settings) to split it: one line
-per fan or strip, written as `name, first LED, how many LEDs, ring or strip`, for example
+per fan or strip, written as `name, first LED, last LED, ring or strip`, for example
 
 ```
-Fan 1, 0, 16, ring
-Fan 2, 16, 16, ring
-Strip, 32, 30, strip
+Fan 1, 1, 16, ring
+Fan 2, 17, 32, ring
+Strip, 33, 62, strip
 ```
 
-Each part then shows up as its own device that you can place on the plot. LEDs are counted from 0
-in the order the device lists them. To find out which part is which, switch the other parts off
-with their **Lit** switch. Parts are saved in the settings file and can be changed any time.
+LEDs are numbered from 1 in the order the device lists them, and both ends count, so `Fan 1, 1, 16`
+is the first sixteen LEDs. The editor shows which LEDs each header of the device covers. Each part
+then shows up as its own device that you can place on the plot. To find out which part is which,
+switch the other parts off with their **Lit** switch. Parts are saved in the settings file (as
+`first`, counted from 0, and `count`) and can be changed any time.
 
 ## Using it
 
