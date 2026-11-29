@@ -270,6 +270,8 @@ These numbers say nothing about USB latency, which was not measured.
    for the licence side).
 5. **Optional access token** so the API can be used safely from other computers.
 6. **Packaging**: a single installer, start with Windows, tray icon.
+7. **Govee lights** (requested): a separate backend, built from Govee's public API documentation.
+   Not started.
 
 ## Clean-room statement
 
