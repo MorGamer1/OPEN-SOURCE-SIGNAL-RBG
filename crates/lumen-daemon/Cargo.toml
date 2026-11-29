@@ -1,0 +1,35 @@
+[package]
+name = "lumen-daemon"
+description = "OpenLumen background service: render loop, device backends, REST + WebSocket API"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "lumen_daemon"
+path = "src/lib.rs"
+
+[[bin]]
+name = "openlumen"
+path = "src/main.rs"
+
+[dependencies]
+lumen-core = { path = "../lumen-core" }
+lumen-openrgb = { path = "../lumen-openrgb" }
+anyhow = { workspace = true }
+axum = { version = "0.8", features = ["ws"] }
+clap = { version = "4", features = ["derive"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tower-http = { version = "0.6", features = ["fs"] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+futures-util = "0.3"
+http-body-util = "0.1"
+tokio-tungstenite = "0.26"
+tower = { version = "0.5", features = ["util"] }

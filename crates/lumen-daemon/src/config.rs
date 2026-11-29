@@ -1,0 +1,214 @@
+//! Persistent settings (one JSON file).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use lumen_core::ParamValue;
+use serde::{Deserialize, Serialize};
+
+pub const DEFAULT_LISTEN: &str = "127.0.0.1:7878";
+
+fn default_host() -> String {
+    "127.0.0.1".into()
+}
+
+fn default_port() -> u16 {
+    lumen_openrgb::proto::DEFAULT_PORT
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum BackendConfig {
+    /// An OpenRGB SDK server (the OpenRGB app with "SDK Server" started, or `--server`).
+    Openrgb {
+        id: String,
+        #[serde(default = "default_host")]
+        host: String,
+        #[serde(default = "default_port")]
+        port: u16,
+    },
+    /// Built-in virtual devices for trying the app without hardware.
+    Sim { id: String },
+}
+
+impl BackendConfig {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Openrgb { id, .. } | Self::Sim { id } => id,
+        }
+    }
+
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Openrgb { .. } => "openrgb",
+            Self::Sim { .. } => "sim",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EffectConfig {
+    pub id: String,
+    pub params: BTreeMap<String, ParamValue>,
+}
+
+impl Default for EffectConfig {
+    fn default() -> Self {
+        Self { id: lumen_core::scene::DEFAULT_EFFECT.into(), params: BTreeMap::new() }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeviceConfig {
+    pub x: f32,
+    pub y: f32,
+    pub scale: f32,
+    pub enabled: bool,
+    pub brightness: f32,
+}
+
+impl Default for DeviceConfig {
+    fn default() -> Self {
+        Self { x: 4.0, y: 4.0, scale: 4.0, enabled: true, brightness: 1.0 }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub listen: String,
+    /// Extra browser origins allowed to call the API (the Vite dev server by default).
+    pub allowed_origins: Vec<String>,
+    /// Render rate of the effect canvas.
+    pub fps: u32,
+    /// Maximum update rate per device; slow buses simply skip frames.
+    pub device_fps: u32,
+    pub brightness: f32,
+    pub gamma: f32,
+    pub backends: Vec<BackendConfig>,
+    pub effect: EffectConfig,
+    pub devices: BTreeMap<String, DeviceConfig>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            listen: DEFAULT_LISTEN.into(),
+            allowed_origins: vec!["http://localhost:5173".into(), "http://127.0.0.1:5173".into()],
+            fps: 60,
+            device_fps: 30,
+            brightness: 1.0,
+            gamma: 1.0,
+            backends: vec![BackendConfig::Openrgb { id: "openrgb".into(), host: default_host(), port: default_port() }],
+            effect: EffectConfig::default(),
+            devices: BTreeMap::new(),
+        }
+    }
+}
+
+impl Config {
+    pub fn load(path: &Path) -> Result<Self> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => {
+                let mut cfg: Config =
+                    serde_json::from_str(&text).with_context(|| format!("{} is not a valid config file", path.display()))?;
+                cfg.normalize();
+                Ok(cfg)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+        }
+    }
+
+    /// Clamps values a hand-edited file could get wrong.
+    pub fn normalize(&mut self) {
+        self.fps = self.fps.clamp(5, 240);
+        self.device_fps = self.device_fps.clamp(1, 120);
+        self.brightness = if self.brightness.is_finite() { self.brightness.clamp(0.0, 1.0) } else { 1.0 };
+        self.gamma = if self.gamma.is_finite() { self.gamma.clamp(0.5, 3.0) } else { 1.0 };
+    }
+
+    /// Writes via a temporary file so a crash never leaves a half-written config.
+    pub fn save(&self, path: &Path) -> Result<()> {
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?).with_context(|| format!("writing {}", tmp.display()))?;
+        std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
+        Ok(())
+    }
+}
+
+pub fn default_config_path() -> PathBuf {
+    let base = if cfg!(windows) {
+        std::env::var_os("APPDATA").map(PathBuf::from)
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+    };
+    base.unwrap_or_else(|| PathBuf::from(".")).join("openlumen").join("config.json")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_object_gives_defaults() {
+        let cfg: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(cfg.fps, 60);
+        assert_eq!(cfg.backends.len(), 1);
+        assert_eq!(cfg.backends[0].kind(), "openrgb");
+    }
+
+    #[test]
+    fn backend_defaults_fill_in_host_and_port() {
+        let cfg: Config =
+            serde_json::from_str(r#"{"backends":[{"kind":"openrgb","id":"pc2","host":"192.168.1.20"},{"kind":"sim","id":"sim"}]}"#)
+                .unwrap();
+        match &cfg.backends[0] {
+            BackendConfig::Openrgb { host, port, .. } => assert_eq!((host.as_str(), *port), ("192.168.1.20", 6742)),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert_eq!(cfg.backends[1].id(), "sim");
+    }
+
+    #[test]
+    fn normalize_clamps() {
+        let mut cfg: Config = serde_json::from_str(r#"{"fps":100000,"device_fps":0,"brightness":7,"gamma":-1}"#).unwrap();
+        cfg.normalize();
+        assert_eq!((cfg.fps, cfg.device_fps, cfg.brightness, cfg.gamma), (240, 1, 1.0, 0.5));
+    }
+
+    #[test]
+    fn save_and_load_round_trip() {
+        let dir = std::env::temp_dir().join(format!("openlumen-test-{}", std::process::id()));
+        let path = dir.join("nested").join("config.json");
+        let mut cfg = Config::default();
+        cfg.devices.insert("a:b".into(), DeviceConfig { x: 1.0, y: 2.0, scale: 3.0, enabled: false, brightness: 0.5 });
+        cfg.effect.params.insert("speed".into(), ParamValue::Number(7.0));
+        cfg.save(&path).unwrap();
+        let back = Config::load(&path).unwrap();
+        assert_eq!(back.devices["a:b"].scale, 3.0);
+        assert!(!back.devices["a:b"].enabled);
+        assert_eq!(back.effect.params["speed"], ParamValue::Number(7.0));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn missing_file_is_defaults_and_garbage_is_an_error() {
+        let missing = std::env::temp_dir().join("openlumen-definitely-missing.json");
+        assert!(Config::load(&missing).is_ok());
+        let dir = std::env::temp_dir().join(format!("openlumen-garbage-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bad = dir.join("bad.json");
+        std::fs::write(&bad, "{ not json").unwrap();
+        assert!(Config::load(&bad).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

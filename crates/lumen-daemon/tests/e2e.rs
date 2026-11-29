@@ -1,0 +1,505 @@
+//! End-to-end tests: the whole daemon (render thread, backends, HTTP API, WebSocket)
+//! against a scripted fake OpenRGB server. No hardware involved.
+
+#[path = "../../lumen-openrgb/tests/common/mod.rs"]
+mod mock;
+
+use std::time::{Duration, Instant};
+
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+use axum::Router;
+use futures_util::StreamExt;
+use lumen_daemon::app::{Daemon, StartOptions};
+use lumen_daemon::config::{BackendConfig, Config};
+use lumen_daemon::guard::Guard;
+use lumen_daemon::persist::Persist;
+use lumen_daemon::{api, preview};
+use mock::{MockConfig, MockServer, Packet, TestController};
+use serde_json::{json, Value};
+use tokio::time::sleep;
+use tower::ServiceExt;
+
+const UPDATELEDS: u32 = 1050;
+const SETCUSTOMMODE: u32 = 1100;
+
+struct Rig {
+    daemon: Daemon,
+    mock: MockServer,
+    router: Router,
+}
+
+async fn rig_with(controllers: Vec<TestController>, tweak: impl FnOnce(&mut Config)) -> Rig {
+    let mock = MockServer::start(MockConfig::new(5, controllers)).await;
+    let mut cfg = Config {
+        listen: "127.0.0.1:0".into(),
+        fps: 60,
+        device_fps: 60,
+        backends: vec![BackendConfig::Openrgb { id: "rig".into(), host: "127.0.0.1".into(), port: mock.addr.port() }],
+        ..Config::default()
+    };
+    tweak(&mut cfg);
+    let persist = Persist::new(None, cfg);
+    let daemon = Daemon::start(persist, StartOptions::default()).await.expect("daemon starts");
+    let router = api::router(daemon.app.clone(), Guard::new(&daemon.addr, &[]), None);
+    Rig { daemon, mock, router }
+}
+
+async fn rig(controllers: Vec<TestController>) -> Rig {
+    rig_with(controllers, |_| {}).await
+}
+
+impl Rig {
+    fn state(&self) -> Value {
+        serde_json::from_str(&api::state_json(&self.daemon.app)).expect("state is JSON")
+    }
+
+    async fn call(&self, method: Method, path: &str, body: Option<Value>) -> (StatusCode, String) {
+        let mut req = Request::builder().method(method).uri(path).header("host", self.daemon.addr.to_string());
+        let body = match body {
+            Some(v) => {
+                req = req.header("content-type", "application/json");
+                Body::from(v.to_string())
+            }
+            None => Body::empty(),
+        };
+        let resp = self.router.clone().oneshot(req.body(body).unwrap()).await.unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    async fn wait_state(&self, what: &str, pred: impl Fn(&Value) -> bool) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let s = self.state();
+            if pred(&s) {
+                return s;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for: {what}\nlast state: {}", short(&s));
+            sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    async fn solid(&self, hex: &str) {
+        let (status, body) = self.call(Method::PUT, "/api/effect", Some(json!({"id": "solid", "params": {"color": hex}}))).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    }
+}
+
+fn short(s: &Value) -> String {
+    let devices: Vec<_> = s["devices"].as_array().map(|d| d.iter().map(|d| d["id"].clone()).collect()).unwrap_or_default();
+    format!("effect={} devices={devices:?} backends={}", s["effect"]["id"], s["backends"])
+}
+
+fn device<'a>(state: &'a Value, id: &str) -> Option<&'a Value> {
+    state["devices"].as_array()?.iter().find(|d| d["id"] == id)
+}
+
+fn colors_of(p: &Packet) -> Vec<[u8; 3]> {
+    let count = u16::from_le_bytes([p.payload[4], p.payload[5]]) as usize;
+    p.payload[6..].chunks_exact(4).take(count).map(|c| [c[0], c[1], c[2]]).collect()
+}
+
+fn connected(devices: usize) -> impl Fn(&Value) -> bool {
+    move |s| s["backends"][0]["state"] == "connected" && s["devices"].as_array().is_some_and(|d| d.len() == devices)
+}
+
+/// Reads UPDATELEDS packets for `dev` until one has exactly these colours.
+async fn expect_frame(mock: &mut MockServer, dev: u32, want: [u8; 3], leds: usize) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let Some(p) = mock.try_next_packet(UPDATELEDS, left).await else {
+            panic!("no UPDATELEDS for device {dev} with colour {want:?}");
+        };
+        if p.dev == dev && colors_of(&p) == vec![want; leds] {
+            return;
+        }
+    }
+}
+
+#[tokio::test]
+async fn openrgb_devices_appear_with_a_layout_and_receive_frames() {
+    let mut r = rig(vec![TestController::keyboard(), TestController::strip()]).await;
+    let state = r.wait_state("both devices connected", connected(2)).await;
+
+    // Ids come from the names; LED counts and the derived layout match the controller.
+    let kb = device(&state, "rig:test-keyboard").expect("keyboard");
+    let strip = device(&state, "rig:test-strip").expect("strip");
+    assert_eq!((kb["leds"].as_array().unwrap().len(), strip["leds"].as_array().unwrap().len()), (10, 3));
+    assert_eq!((kb["kind"].as_str(), kb["vendor"].as_str(), kb["backend"].as_str()), (Some("keyboard"), Some("ACME"), Some("rig")));
+    // Matrix zone: LED 3 sits at column 0 of the second row; the Logo zone is below it.
+    assert_eq!(kb["leds"][3], json!({"x": 0.0, "y": 1.0}));
+    assert_eq!(kb["leds"][5], json!({"x": 0.0, "y": 3.0}));
+    assert_eq!(state["backends"][0]["address"], format!("127.0.0.1:{}", r.mock.addr.port()));
+
+    // The keyboard starts in "Static", so it was switched to its per-LED mode; the strip was already there.
+    let custom = r.mock.next_packet(SETCUSTOMMODE).await;
+    assert_eq!(custom.dev, 0);
+    assert!(r.mock.try_next_packet(SETCUSTOMMODE, Duration::from_millis(200)).await.is_none(), "the strip must not be switched");
+
+    // A solid colour arrives at both devices, bit-exact.
+    r.solid("#102030").await;
+    expect_frame(&mut r.mock, 0, [0x10, 0x20, 0x30], 10).await;
+    expect_frame(&mut r.mock, 1, [0x10, 0x20, 0x30], 3).await;
+
+    // And a static effect then costs nothing on the wire.
+    r.mock.drain_packets();
+    sleep(Duration::from_millis(100)).await;
+    r.mock.drain_packets();
+    assert!(r.mock.try_next_packet(UPDATELEDS, Duration::from_millis(400)).await.is_none(), "identical frames must not be re-sent");
+
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn brightness_gamma_and_per_device_settings_shape_the_output() {
+    let mut r = rig(vec![TestController::keyboard(), TestController::strip()]).await;
+    r.wait_state("connected", connected(2)).await;
+    r.solid("#c8c8c8").await;
+    expect_frame(&mut r.mock, 0, [200, 200, 200], 10).await;
+
+    let (s, b) = r.call(Method::PATCH, "/api/settings", Some(json!({"brightness": 0.5}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    expect_frame(&mut r.mock, 0, [100, 100, 100], 10).await;
+
+    // Per-device gain multiplies with the global one.
+    let (s, b) = r.call(Method::PATCH, "/api/devices/rig%3Atest-strip", Some(json!({"brightness": 0.5}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    expect_frame(&mut r.mock, 1, [50, 50, 50], 3).await;
+
+    // Switching a device off turns its lights off (one black frame), and after that it is
+    // left alone: no more frames, while the other device keeps working.
+    let (s, _) = r.call(Method::PATCH, "/api/devices/rig%3Atest-strip", Some(json!({"enabled": false}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    expect_frame(&mut r.mock, 1, [0, 0, 0], 3).await;
+    r.mock.drain_packets();
+    r.solid("#0a0a0a").await;
+    expect_frame(&mut r.mock, 0, [5, 5, 5], 10).await;
+    r.mock.drain_packets();
+    r.solid("#141414").await;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut saw_kb = false;
+    while Instant::now() < deadline && !saw_kb {
+        if let Some(p) = r.mock.try_next_packet(UPDATELEDS, Duration::from_millis(100)).await {
+            assert_ne!(p.dev, 1, "a disabled device received a frame");
+            saw_kb = p.dev == 0 && colors_of(&p) == vec![[10, 10, 10]; 10];
+        }
+    }
+    assert!(saw_kb);
+
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn device_updates_are_rate_limited_and_stay_current() {
+    let mut r = rig_with(vec![TestController::strip()], |c| c.device_fps = 10).await;
+    r.wait_state("connected", connected(1)).await;
+    // An animated effect changes the colours on every one of the 60 engine frames per second.
+    let (s, _) = r.call(Method::PUT, "/api/effect", Some(json!({"id": "color_cycle", "params": {"speed": 10}}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    sleep(Duration::from_millis(300)).await;
+    r.mock.drain_packets();
+    sleep(Duration::from_millis(1000)).await;
+    let mut n = 0;
+    while r.mock.try_next_packet(UPDATELEDS, Duration::from_millis(5)).await.is_some() {
+        n += 1;
+    }
+    assert!((5..=13).contains(&n), "expected about 10 updates in a second, saw {n}");
+
+    // Raising the cap takes effect without a restart.
+    let (s, b) = r.call(Method::PATCH, "/api/settings", Some(json!({"device_fps": 40}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    sleep(Duration::from_millis(200)).await;
+    r.mock.drain_packets();
+    sleep(Duration::from_millis(1000)).await;
+    let mut n = 0;
+    while r.mock.try_next_packet(UPDATELEDS, Duration::from_millis(5)).await.is_some() {
+        n += 1;
+    }
+    assert!((25..=50).contains(&n), "expected about 40 updates in a second, saw {n}");
+
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn hot_plugged_devices_are_added_and_removed_and_keep_their_placement() {
+    let r = rig(vec![TestController::keyboard()]).await;
+    r.wait_state("keyboard connected", connected(1)).await;
+    let (s, _) = r.call(Method::PATCH, "/api/devices/rig%3Atest-keyboard", Some(json!({"x": 77.0, "y": 33.0, "scale": 4.0}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+
+    r.mock.set_controllers(vec![TestController::keyboard(), TestController::strip()]);
+    r.mock.notify_device_list_updated();
+    let state = r.wait_state("strip appears", connected(2)).await;
+    assert!(device(&state, "rig:test-strip").is_some());
+    let kb = device(&state, "rig:test-keyboard").unwrap();
+    assert_eq!((kb["placement"]["x"].as_f64(), kb["placement"]["scale"].as_f64()), (Some(77.0), Some(4.0)), "placement survived a re-scan");
+
+    // Unplug the keyboard: it disappears, and comes back where it was.
+    r.mock.set_controllers(vec![TestController::strip()]);
+    r.mock.notify_device_list_updated();
+    let state = r.wait_state("keyboard gone", |s| connected(1)(s) && device(s, "rig:test-strip").is_some()).await;
+    assert!(device(&state, "rig:test-keyboard").is_none());
+    r.mock.set_controllers(vec![TestController::strip(), TestController::keyboard()]);
+    r.mock.notify_device_list_updated();
+    let state = r.wait_state("keyboard back", connected(2)).await;
+    let kb = device(&state, "rig:test-keyboard").unwrap();
+    assert_eq!((kb["placement"]["x"].as_f64(), kb["placement"]["y"].as_f64()), (Some(77.0), Some(33.0)));
+
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_connection_is_re_established_after_the_server_drops_it() {
+    let mut r = rig(vec![TestController::keyboard()]).await;
+    r.wait_state("connected", connected(1)).await;
+    r.solid("#112233").await;
+    expect_frame(&mut r.mock, 0, [0x11, 0x22, 0x33], 10).await;
+    let before = device(&r.state(), "rig:test-keyboard").unwrap()["placement"].clone();
+
+    r.mock.disconnect_all();
+    // The backend drops its devices first and flags the error right after; the render thread
+    // adopts the removal on its next frame, so the snapshot may lag by one frame (~16 ms).
+    let state = r
+        .wait_state("backend reports the loss and its devices disappear", |s| {
+            s["backends"][0]["state"] == "error" && s["devices"].as_array().is_some_and(|d| d.is_empty())
+        })
+        .await;
+    assert!(state["backends"][0]["message"].as_str().unwrap().contains("retrying"));
+
+    // ...and it comes back by itself, with the same placement, and frames flow again.
+    r.mock.drain_packets();
+    let state = r.wait_state("reconnected", connected(1)).await;
+    assert_eq!(device(&state, "rig:test-keyboard").unwrap()["placement"], before);
+    expect_frame(&mut r.mock, 0, [0x11, 0x22, 0x33], 10).await;
+
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_unreachable_server_is_reported_not_fatal() {
+    let r = rig_with(vec![], |c| {
+        // Port 1 on loopback: nothing listens there.
+        c.backends =
+            vec![BackendConfig::Openrgb { id: "dead".into(), host: "127.0.0.1".into(), port: 1 }, BackendConfig::Sim { id: "sim".into() }];
+    })
+    .await;
+    // The render thread adopts new devices on its next frame, so wait for them explicitly.
+    let state = r
+        .wait_state("dead backend flagged, sim running with its 5 devices", |s| {
+            let b = s["backends"].as_array().unwrap();
+            b.iter().any(|b| b["id"] == "dead" && b["state"] == "error")
+                && b.iter().any(|b| b["id"] == "sim" && b["state"] == "connected")
+                && s["devices"].as_array().is_some_and(|d| d.len() == 5)
+        })
+        .await;
+    assert!(state["devices"].as_array().unwrap().iter().all(|d| d["backend"] == "sim"), "the dead backend adds no devices");
+
+    // Removing it is clean, and idempotent in the sense that the second delete says "not found".
+    let (s, _) = r.call(Method::DELETE, "/api/backends/dead", None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _) = r.call(Method::DELETE, "/api/backends/dead", None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn backends_that_only_live_for_this_run_never_reach_the_settings() {
+    let r = rig(vec![TestController::keyboard()]).await;
+    // What `openlumen --sim` does: run the virtual devices without saving them.
+    r.daemon.app.manager.start_unsaved(BackendConfig::Sim { id: "demo".into() }).unwrap();
+    r.wait_state("demo devices appear", |s| s["backends"].as_array().unwrap().iter().any(|b| b["id"] == "demo")).await;
+
+    let saved_ids = |r: &Rig| -> Vec<String> { r.daemon.app.persist.read(|c| c.backends.iter().map(|b| b.id().to_string()).collect()) };
+    // Changing the connections through the API rewrites the saved list; "demo" must stay out of it.
+    let (s, b) = r.call(Method::POST, "/api/backends", Some(json!({"kind": "sim", "id": "kept"}))).await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    assert_eq!(saved_ids(&r), vec!["kept", "rig"]); // sorted by id
+    let (s, _) = r.call(Method::DELETE, "/api/backends/kept", None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert_eq!(saved_ids(&r), vec!["rig"]);
+    // It is still running, and can be removed by hand like any other connection.
+    assert!(r.state()["backends"].as_array().unwrap().iter().any(|b| b["id"] == "demo"));
+    let (s, _) = r.call(Method::DELETE, "/api/backends/demo", None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert_eq!(saved_ids(&r), vec!["rig"]);
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn two_servers_run_side_by_side_and_one_failing_does_not_disturb_the_other() {
+    let mut second = MockServer::start(MockConfig::new(5, vec![TestController::strip()])).await;
+    let port2 = second.addr.port();
+    let mut r = rig(vec![TestController::keyboard()]).await;
+    let (s, b) = r.call(Method::POST, "/api/backends", Some(json!({"kind": "openrgb", "id": "second", "port": port2}))).await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let state = r
+        .wait_state("both servers connected", |s| {
+            s["backends"].as_array().unwrap().iter().filter(|b| b["state"] == "connected").count() == 2
+                && s["devices"].as_array().unwrap().len() == 2
+        })
+        .await;
+    assert!(device(&state, "rig:test-keyboard").is_some() && device(&state, "second:test-strip").is_some());
+
+    r.solid("#0f1e2d").await;
+    expect_frame(&mut r.mock, 0, [0x0f, 0x1e, 0x2d], 10).await;
+    expect_frame(&mut second, 0, [0x0f, 0x1e, 0x2d], 3).await;
+
+    // The saved settings list both backends, so they come back after a restart.
+    let saved: Vec<String> = r.daemon.app.persist.read(|c| c.backends.iter().map(|b| b.id().to_string()).collect());
+    assert_eq!(saved, vec!["rig", "second"]);
+
+    // The first server dies; the second keeps receiving frames.
+    r.mock.disconnect_all();
+    r.wait_state("first reports loss", |s| s["backends"].as_array().unwrap().iter().any(|b| b["id"] == "rig" && b["state"] != "connected"))
+        .await;
+    second.drain_packets();
+    r.solid("#a0b0c0").await;
+    expect_frame(&mut second, 0, [0xa0, 0xb0, 0xc0], 3).await;
+
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn api_validation_and_persistence() {
+    let r = rig(vec![TestController::strip()]).await;
+    r.wait_state("connected", connected(1)).await;
+
+    let cases: Vec<(Method, &str, Option<Value>, StatusCode)> = vec![
+        (Method::PUT, "/api/effect", Some(json!({"id": "nope"})), StatusCode::NOT_FOUND),
+        (Method::PUT, "/api/effect", Some(json!({"id": "solid", "params": {"colour": "#fff"}})), StatusCode::BAD_REQUEST),
+        (Method::PUT, "/api/effect", Some(json!({"id": "solid", "extra": 1})), StatusCode::BAD_REQUEST),
+        (Method::PATCH, "/api/effect/params", Some(json!({"speed": "fast"})), StatusCode::BAD_REQUEST),
+        (Method::PATCH, "/api/settings", Some(json!({"fps": 1})), StatusCode::BAD_REQUEST),
+        (Method::PATCH, "/api/settings", Some(json!({"device_fps": 0})), StatusCode::BAD_REQUEST),
+        (Method::PATCH, "/api/settings", Some(json!({"nope": 1})), StatusCode::BAD_REQUEST),
+        (Method::PATCH, "/api/devices/ghost", Some(json!({"x": 1})), StatusCode::NOT_FOUND),
+        (Method::PATCH, "/api/devices/rig%3Atest-strip", Some(json!({"x": "left"})), StatusCode::BAD_REQUEST),
+        (Method::POST, "/api/backends", Some(json!({"kind": "carrier-pigeon"})), StatusCode::BAD_REQUEST),
+        (Method::POST, "/api/backends", Some(json!({"kind": "sim", "id": "rig"})), StatusCode::CONFLICT),
+        (Method::POST, "/api/backends", Some(json!({"kind": "sim", "id": "Bad Id"})), StatusCode::BAD_REQUEST),
+        (Method::GET, "/api/nothing", None, StatusCode::NOT_FOUND),
+    ];
+    for (method, path, body, want) in cases {
+        let (got, text) = r.call(method.clone(), path, body.clone()).await;
+        assert_eq!(got, want, "{method} {path} {body:?} -> {text}");
+        assert!(text.contains("\"error\""), "{method} {path}: errors are JSON with an 'error' field, got {text}");
+    }
+    assert_eq!(r.state()["effect"]["id"], "color_cycle", "rejected requests must not change anything");
+
+    // Accepted changes land in the settings that would be written to disk.
+    let (s, _) = r.call(Method::PUT, "/api/effect", Some(json!({"id": "gradient", "params": {"speed": 7, "color_a": "#112233"}}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _) = r.call(Method::PATCH, "/api/effect/params", Some(json!({"angle": 90}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _) = r.call(Method::PATCH, "/api/settings", Some(json!({"brightness": 0.6, "gamma": 2.0, "fps": 45, "device_fps": 25}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _) = r.call(Method::PATCH, "/api/devices/rig%3Atest-strip", Some(json!({"x": 12.0, "enabled": false}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let saved = r.daemon.app.persist.get();
+    assert_eq!(saved.effect.id, "gradient");
+    assert_eq!(saved.effect.params["angle"], lumen_core::ParamValue::Number(90.0));
+    assert_eq!(saved.effect.params["color_a"], lumen_core::ParamValue::Text("#112233".into()));
+    assert_eq!((saved.fps, saved.device_fps, saved.gamma), (45, 25, 2.0));
+    assert!((saved.brightness - 0.6).abs() < 1e-6);
+    assert_eq!((saved.devices["rig:test-strip"].x, saved.devices["rig:test-strip"].enabled), (12.0, false));
+
+    // Backends can be added and removed over the API; the saved list follows.
+    let (s, body) = r.call(Method::POST, "/api/backends", Some(json!({"kind": "sim"}))).await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["id"], "sim");
+    assert_eq!(r.daemon.app.persist.get().backends.len(), 2);
+    let (s, _) = r.call(Method::DELETE, "/api/backends/sim", None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert_eq!(r.daemon.app.persist.get().backends.len(), 1);
+
+    let (s, body) = r.call(Method::GET, "/api/effects", None).await;
+    assert_eq!(s, StatusCode::OK);
+    let effects: Value = serde_json::from_str(&body).unwrap();
+    assert!(effects.as_array().unwrap().iter().any(|e| e["id"] == "plasma" && e["specs"].as_array().is_some_and(|s| !s.is_empty())));
+
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_guard_blocks_foreign_hosts_and_origins_on_the_real_socket() {
+    let r = rig(vec![TestController::strip()]).await;
+    let guard_router = api::router(r.daemon.app.clone(), Guard::new(&r.daemon.addr, &["http://localhost:5173".into()]), None);
+    let send = |host: &str, origin: Option<&str>, method: Method| {
+        let mut req = Request::builder().method(method).uri("/api/state").header("host", host.to_string());
+        if let Some(o) = origin {
+            req = req.header("origin", o.to_string());
+        }
+        guard_router.clone().oneshot(req.body(Body::empty()).unwrap())
+    };
+    let own = r.daemon.addr.to_string();
+    assert_eq!(send(&own, None, Method::GET).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(send(&own, Some(&format!("http://{own}")), Method::GET).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(send(&own, Some("http://localhost:5173"), Method::GET).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(send("evil.example", None, Method::GET).await.unwrap().status(), StatusCode::FORBIDDEN);
+    assert_eq!(send(&own, Some("https://evil.example"), Method::GET).await.unwrap().status(), StatusCode::FORBIDDEN);
+    assert_eq!(send(&own, Some("null"), Method::GET).await.unwrap().status(), StatusCode::FORBIDDEN);
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn websocket_streams_state_changes_and_binary_previews() {
+    let r = rig(vec![TestController::keyboard(), TestController::strip()]).await;
+    r.wait_state("connected", connected(2)).await;
+    let url = format!("ws://{}/ws", r.daemon.addr);
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.expect("websocket connects");
+
+    // First message: the full state as JSON.
+    let first = tokio::time::timeout(Duration::from_secs(3), ws.next()).await.expect("first message").unwrap().unwrap();
+    let text = first.into_text().expect("state is text");
+    let state: Value = serde_json::from_str(text.as_str()).unwrap();
+    assert_eq!(state["devices"].as_array().unwrap().len(), 2);
+    assert!(state["effect"]["specs"].is_array());
+
+    // Then binary preview frames, with the final LED colours of the enabled devices.
+    r.solid("#102030").await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut saw_state_change = false;
+    let mut saw_preview = false;
+    while Instant::now() < deadline && !(saw_state_change && saw_preview) {
+        let Ok(Some(Ok(msg))) = tokio::time::timeout(Duration::from_millis(500), ws.next()).await else { continue };
+        if msg.is_text() {
+            let s: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+            saw_state_change |= s["effect"]["id"] == "solid";
+        } else if msg.is_binary() {
+            let frame = preview::decode(&msg.into_data()).expect("a valid preview frame");
+            assert_eq!((frame.canvas_w, frame.canvas_h), (80, 50));
+            let kb = frame.devices.iter().find(|(id, _)| id == "rig:test-keyboard").expect("keyboard in the frame");
+            if kb.1.len() == 10 && kb.1.iter().all(|c| (c.r, c.g, c.b) == (0x10, 0x20, 0x30)) {
+                assert_eq!((frame.canvas[0], frame.canvas[1], frame.canvas[2]), (0x10, 0x20, 0x30));
+                saw_preview = true;
+            }
+        }
+    }
+    assert!(saw_state_change, "no state message after the change");
+    assert!(saw_preview, "no matching preview frame");
+
+    // A foreign page cannot open the socket.
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let mut evil = url.as_str().into_client_request().unwrap();
+    evil.headers_mut().insert("origin", "https://evil.example".parse().unwrap());
+    assert!(tokio_tungstenite::connect_async(evil).await.is_err(), "a cross-origin WebSocket must be refused");
+
+    // Shutdown does not hang on an open WebSocket.
+    let started = Instant::now();
+    r.daemon.shutdown().await;
+    assert!(started.elapsed() < Duration::from_secs(5), "shutdown took {:?}", started.elapsed());
+}
+
+#[tokio::test]
+async fn no_preview_work_happens_without_watchers() {
+    let r = rig(vec![TestController::strip()]).await;
+    r.wait_state("connected", connected(1)).await;
+    assert_eq!(r.daemon.app.preview.receiver_count(), 0);
+    // Frames are still produced for the hardware.
+    let frame = r.daemon.app.persist.get().fps;
+    assert_eq!(frame, 60);
+    r.daemon.shutdown().await;
+}

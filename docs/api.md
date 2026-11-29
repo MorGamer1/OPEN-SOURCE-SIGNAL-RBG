@@ -1,0 +1,203 @@
+# API reference
+
+The web UI uses nothing but this API, so anything the UI can do, a script can do.
+
+- Base address: `http://127.0.0.1:7878` (the `listen` setting).
+- Requests and responses are JSON. Changes answer `204 No Content` on success.
+- Errors are `{"error": "what went wrong"}` with status `400` (bad value), `404` (unknown
+  effect, device or backend) or `409` (a connection with that name already exists).
+- There is no login. See [security.md](security.md) for what protects the API and what does
+  not. Non-browser tools such as `curl` work without any extra header.
+
+## Summary
+
+| Method and path | Does |
+|---|---|
+| `GET /api/state` | Everything the UI draws |
+| `GET /api/effects` | The effect catalogue, with each effect's parameters |
+| `PUT /api/effect` | Switch effect |
+| `PATCH /api/effect/params` | Change the current effect's parameters |
+| `PATCH /api/settings` | Master brightness, gamma, frame rates |
+| `PATCH /api/devices/{id}` | Move, resize, switch on/off, dim one device |
+| `POST /api/layout/reset` | Pack all devices onto the canvas again |
+| `GET /api/backends` | Connection status |
+| `POST /api/backends` | Add a connection |
+| `DELETE /api/backends/{id}` | Remove a connection |
+| `GET /ws` | WebSocket: state as JSON, live preview as binary |
+
+Device ids contain a colon (`openrgb:corsair-k70`); in a URL path write it as it is, or
+percent-encode it (`%3A`).
+
+## State
+
+`GET /api/state` (the same JSON is sent over the WebSocket):
+
+```json
+{
+  "version": 12,
+  "effect": {
+    "id": "plasma",
+    "name": "Plasma",
+    "description": "Soft interfering sine fields blended between two hues.",
+    "specs": [
+      { "property": "speed", "label": "Speed", "type": "number", "min": 0, "max": 10, "default": 3 },
+      { "property": "hue_a", "label": "Hue A", "type": "hue", "min": 0, "max": 360, "default": 260 }
+    ],
+    "values": { "speed": 3, "scale": 30, "hue_a": 260, "hue_b": 330 }
+  },
+  "brightness": 1.0,
+  "gamma": 1.0,
+  "fps": 60,
+  "canvas": { "width": 320, "height": 200 },
+  "devices": [
+    {
+      "id": "openrgb:corsair-k70",
+      "name": "Corsair K70",
+      "vendor": "Corsair",
+      "kind": "keyboard",
+      "backend": "openrgb",
+      "leds": [{ "x": 0, "y": 0 }, { "x": 1, "y": 0 }],
+      "grid": { "w": 18, "h": 6 },
+      "placement": { "x": 96, "y": 64, "scale": 5 },
+      "enabled": true,
+      "brightness": 1.0
+    }
+  ],
+  "settings": { "device_fps": 30 },
+  "backends": [
+    { "id": "openrgb", "kind": "openrgb", "state": "connected", "message": "", "devices": 3, "address": "127.0.0.1:6742" }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `version` | Counts changes; grows with every edit. |
+| `effect.specs` | The controls of the current effect. `type` is `number`, `hue`, `boolean`, `color`, `textfield` or `list`. `min`, `max` come with `number` and `hue`; `values` with `list`; `tooltip` is optional. |
+| `effect.values` | Current value of each parameter, keyed by `property`. Colours are `"#rrggbb"`. |
+| `brightness` | Master brightness, 0 to 1. |
+| `gamma` | Output curve `out = in ^ gamma`, 0.5 to 3. Above 1 darkens the mid-tones. |
+| `fps` | Effect frame rate, 5 to 240. |
+| `canvas` | Always 320 x 200 today. |
+| `devices[].leds` | One point per LED, in the device's own grid cells, in the order the colours are sent. |
+| `devices[].grid` | Size of that grid in cells. |
+| `devices[].placement` | Where the device sits on the canvas: top-left corner `x`, `y` in canvas pixels, and `scale`, canvas pixels per grid cell. |
+| `devices[].kind` | `keyboard`, `mouse`, `cooler`, `ledstrip`, `motherboard`, `gpu`, `dram`, ... |
+| `settings.device_fps` | Most updates per second any one device receives, 1 to 120. |
+| `backends[].state` | `connecting`, `connected` or `error`. `message` explains an error. `address` is `null` for virtual devices. |
+
+An LED reads the canvas at
+`(placement.x + (led.x + 0.5) * placement.scale, placement.y + (led.y + 0.5) * placement.scale)`.
+Positions are clamped to `-1000..1000` and `scale` to `0.25..60`.
+
+## Effects
+
+`GET /api/effects` returns `[{ "id", "name", "description", "specs": [...] }]` for every
+built-in effect: `solid`, `color_cycle`, `rainbow_wave`, `plasma`, `breathing`, `gradient`.
+
+```sh
+curl -X PUT localhost:7878/api/effect -H 'content-type: application/json' \
+     -d '{"id": "plasma", "params": {"speed": 5, "hue_a": 200}}'
+```
+
+`params` is optional. **Leaving it out resets every parameter of that effect to its
+default**; parameters you do not list also fall back to their defaults.
+
+```sh
+curl -X PATCH localhost:7878/api/effect/params -H 'content-type: application/json' \
+     -d '{"speed": 7}'
+```
+
+`PATCH` changes only the parameters you send. Numbers are clamped to the control's range;
+a colour must be `#rgb` or `#rrggbb`; a `list` value must be one of its `values`. An
+unknown parameter or a value of the wrong type is a `400`, and nothing is changed.
+
+## Settings
+
+```sh
+curl -X PATCH localhost:7878/api/settings -H 'content-type: application/json' \
+     -d '{"brightness": 0.6, "gamma": 1.8, "fps": 60, "device_fps": 30}'
+```
+
+All four fields are optional. `brightness` is clamped to 0..1 and `gamma` to 0.5..3;
+`fps` must be 5..240 and `device_fps` 1..120, otherwise `400`.
+
+## Devices
+
+```sh
+curl -X PATCH localhost:7878/api/devices/openrgb:corsair-k70 -H 'content-type: application/json' \
+     -d '{"x": 100, "y": 60, "scale": 5, "enabled": true, "brightness": 0.8}'
+```
+
+All fields optional. Each device keeps its own brightness (0 to 1), multiplied with the
+master brightness. A device that is switched off (`"enabled": false`) is sent black once, so
+its lights go dark, and nothing after that; it also drops out of the live preview. The
+placement, brightness and on/off state of a device are remembered by its id, even while it is
+unplugged.
+
+`POST /api/layout/reset` places every device on the canvas again. Each gets a default size
+(at most about 90 canvas pixels across, smaller if it would not fit) and the first free
+spot, scanning left to right and top to bottom.
+
+## Connections
+
+```sh
+# an OpenRGB server on another computer
+curl -X POST localhost:7878/api/backends -H 'content-type: application/json' \
+     -d '{"kind": "openrgb", "id": "desk-pc", "host": "192.168.1.20", "port": 6742}'
+
+# five virtual devices
+curl -X POST localhost:7878/api/backends -H 'content-type: application/json' -d '{"kind": "sim"}'
+
+curl -X DELETE localhost:7878/api/backends/desk-pc
+```
+
+`id`, `host` and `port` are optional (defaults: the first free name out of `openrgb`,
+`openrgb-2`, `openrgb-3`, ..., then `127.0.0.1` and `6742`; virtual devices default to `sim`,
+`sim-2`, ...). An id is 1 to 32 characters: lowercase letters, digits, `-` and `_`,
+starting with a letter or digit. A duplicate id is `409`. `POST` answers `201` with the
+new connection's status, which starts as `connecting`: the connection is made in the
+background, and a server that is not running is not an error here; the status says so.
+Removing a connection removes its devices from the plot.
+
+## WebSocket
+
+`GET /ws` (a normal WebSocket upgrade; from a browser the page must come from the daemon
+itself or an allowed origin).
+
+- **Text messages**: the full state JSON, once on connect and again after every change.
+  Bursts of changes are merged into one message.
+- **Binary messages**: preview frames, about 20 per second, only while at least one client
+  is connected.
+- Clients send nothing. A client that cannot keep up skips frames; it never slows others.
+
+### Binary preview frame
+
+All integers little-endian.
+
+| Bytes | Type | Content |
+|---|---|---|
+| 1 | u8 | magic `0x4C` (`L`) |
+| 1 | u8 | version, `1` |
+| 2 | u16 | engine frames per second, times 10 |
+| 4 | u32 | average time the engine spent on a frame, microseconds |
+| 2 | u16 | preview width `w` (80) |
+| 2 | u16 | preview height `h` (50) |
+| `w*h*3` | u8 | canvas pixels, RGB, row by row (a quarter of the real canvas in each direction) |
+| 2 | u16 | number of devices `n` |
+| per device: 2 | u16 | length of the id in bytes |
+| id length | UTF-8 | device id |
+| 2 | u16 | number of LEDs `m` |
+| `m*3` | u8 | the colour of each LED, RGB, in the order of `devices[].leds` |
+
+LED colours are what is actually being sent: after master brightness, device brightness
+and gamma. Devices that are switched off are left out. A decoder must reject a frame with
+the wrong magic or version, or with bytes missing or left over; the reference decoder is
+`web/src/api/preview.ts`, with tests against a frame captured from the daemon.
+
+## Cross-origin rules
+
+Browser requests are accepted only from the daemon's own address and from the origins in
+the `allowed_origins` setting (default: the Vite dev server, `http://localhost:5173` and
+`http://127.0.0.1:5173`). Anything else gets `403`. A request whose `Host` is not
+`localhost`, `127.0.0.1` or `[::1]` also gets `403` while the daemon listens on loopback.

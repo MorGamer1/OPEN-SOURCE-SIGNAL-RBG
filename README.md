@@ -1,0 +1,268 @@
+# OpenLumen
+
+An open-source RGB lighting engine for your own PC, with a web control panel.
+
+Pick an effect, place your devices on one shared canvas, and every light follows it:
+fans, strips, keyboard, mouse, RAM, all moving as one picture. It is a personal,
+clean-room project in the spirit of SignalRGB (see [Clean-room statement](#clean-room-statement)).
+
+```
+                 effect (colour of any point on a 320x200 canvas)
+                              |
+        each LED samples the canvas where you placed its device
+                              |
+                 brightness  ->  gamma  ->  latest frame per device
+                              |
+              +---------------+----------------+
+              |                                |
+        OpenRGB server(s)                 virtual devices
+   (your actual hardware, over TCP)       (to try things out)
+```
+
+The daemon (Rust) does the work. The web UI (React) only draws the plot and sends
+your changes. Close the browser tab and the lights keep going.
+
+## Status
+
+Version 0.1. What is solid, and what is not:
+
+| | |
+|---|---|
+| Built in | Rust daemon, OpenRGB client, 6 effects, web UI, REST + WebSocket API |
+| Tested | 120 Rust tests, 29 web unit tests, a 22-check browser test against the real daemon |
+| **Not tested** | A real OpenRGB server and real hardware. The OpenRGB client was written from OpenRGB's published protocol and checked against a mock server written for this project. |
+| **Not tested** | Windows and macOS. Everything was built and run on Linux. The code has no Linux-only parts, but nobody has tried yet. |
+| Not built yet | Running SignalRGB-style HTML "lightscript" effects, talking to USB devices directly, login (see [Roadmap](#roadmap)) |
+
+So: expect it to work with the built-in virtual devices today, and treat the first
+run against your real hardware as the real test. Please read
+[Good to know](#good-to-know) before you do.
+
+## Quick start
+
+You need [Rust](https://rustup.rs) (1.80 or newer; built with 1.97) and
+[Node.js](https://nodejs.org) (22 or newer) once, to build.
+
+```sh
+# 1. Build the web UI (once, and again after changing web/).
+#    Skip this if the folder web/dist already exists, as it does in the zip.
+cd web
+npm install
+npm run build
+cd ..
+
+# 2. Run the daemon with virtual demo devices
+cargo run -p lumen-daemon --release -- --sim
+```
+
+Open <http://127.0.0.1:7878>. You should see five virtual devices (two fans, a
+keyboard, a mouse, a LED strip) lit by an effect. Click an effect on the left, drag
+a device on the plot, change a slider on the right.
+
+The Devices list also shows an OpenRGB connection that is "not answering". That is
+expected until OpenRGB runs (see below); remove it with **Remove** if it bothers you.
+
+The release binary is `target/release/openlumen` (`openlumen.exe` on Windows). It
+finds the built UI in `web/dist` on its own when it sits inside the repository; to
+keep it elsewhere, copy the `web/dist` folder next to it as `web`, or pass `--web-dir`.
+
+### With your real hardware
+
+OpenLumen does not talk to USB devices itself yet. It talks to
+[OpenRGB](https://openrgb.org), which already supports a very large range of hardware.
+
+1. Install OpenRGB and make sure it sees your devices (follow its own instructions
+   for your hardware and operating system).
+2. In OpenRGB open the **SDK Server** tab and press **Start Server**. The default
+   port is 6742.
+3. Start OpenLumen **without** `--sim`:
+
+   ```sh
+   cargo run -p lumen-daemon --release
+   ```
+
+The default settings already contain one connection to OpenRGB on this computer
+(`127.0.0.1:6742`). If OpenRGB is not running, the Devices list says so and the
+connection keeps retrying: start OpenRGB whenever you like and the devices appear.
+
+OpenRGB can also run on another computer. In the UI press **Add connection**, choose
+**OpenRGB server**, and enter that computer's address. You can have several
+connections at once; each one is independent.
+
+## Using it
+
+| Where | What you do |
+|---|---|
+| Left, **Effects** | Choose the effect. |
+| Left, **Devices** | See every connection and device. Switch a device off with its switch. Add or remove connections. |
+| Centre, the plot | Your devices on the canvas. Drag to move, drag the corner to resize. Shift snaps to a grid of 5. With a device selected: arrow keys nudge by 1 (Shift: 10), `+` and `-` resize. |
+| Right, top | The effect's own settings. **Reset** puts them back to the defaults. |
+| Right, below | The selected device: on/off, exact X and Y, size, brightness. |
+| Top bar | Master brightness. The gear opens gamma, effect frame rate and device update rate. |
+
+The plot is a lighting plan. What you see under the devices is the canvas the effect
+paints; each small circle is one LED, filled with the colour it is actually being sent.
+
+The lamp next to a connection: filled = connected, pulsing = connecting, red ring =
+trouble (the message under it says what to do).
+
+## Settings file
+
+Everything you change is saved, a moment later, to one JSON file:
+
+| System | Default location |
+|---|---|
+| Linux, macOS | `$XDG_CONFIG_HOME/openlumen/config.json`, or `~/.config/openlumen/config.json` |
+| Windows | `%APPDATA%\openlumen\config.json` |
+
+You can edit it by hand while the daemon is stopped. Missing fields take their
+defaults and out-of-range numbers are clamped.
+
+```json
+{
+  "listen": "127.0.0.1:7878",
+  "fps": 60,
+  "device_fps": 30,
+  "brightness": 1.0,
+  "gamma": 1.0,
+  "backends": [
+    { "kind": "openrgb", "id": "openrgb", "host": "127.0.0.1", "port": 6742 },
+    { "kind": "openrgb", "id": "desk-pc", "host": "192.168.1.20" }
+  ],
+  "effect": { "id": "plasma", "params": { "speed": 4 } }
+}
+```
+
+`device_fps` is the most updates per second any one device receives. If a controller
+flickers or lags, lower it; the effect itself keeps running at `fps`.
+
+## Command line
+
+```
+openlumen [OPTIONS]
+
+  --config <FILE>      settings file (default: see above)
+  --listen <IP:PORT>   address to listen on (default 127.0.0.1:7878)
+  --web-dir <DIR>      folder with the built web UI
+  --sim                also run the virtual demo devices (not saved)
+  --no-save            do not write the settings file
+  -v, -vv              more logging
+```
+
+Do not change `--listen` to anything but a loopback address unless you have read
+[Security](#security).
+
+## Good to know
+
+- **One program per device.** Close SignalRGB, iCUE, Armoury Crate, Razer Synapse and
+  similar while OpenLumen is controlling the same lights; they overwrite each other.
+- **OpenRGB owns the hardware.** If a device misbehaves, test it in OpenRGB itself
+  first. OpenLumen asks OpenRGB to put each device in its per-LED mode (Direct or
+  Custom) and then streams colours, like any OpenRGB client.
+- **Off means dark.** Switching a device off in OpenLumen sends it black, once, and
+  then leaves it alone. To let another program have a device, stop OpenLumen or remove
+  the connection.
+- **Nothing is restored on exit.** OpenLumen does not switch lights off or bring back
+  a device's previous mode when it stops. They keep their last colours until
+  something else, such as OpenRGB, changes them.
+- **Try one device first.** Switch the others off in the Devices list, check that it
+  behaves, then enable the rest.
+- **Devices are remembered by name.** OpenRGB gives no permanent id to its devices, so
+  OpenLumen keys positions on the device name (plus serial or location if two devices
+  share a name). Renaming a device in OpenRGB makes OpenLumen treat it as new.
+
+## Security
+
+OpenLumen has **no login**. It is safe only because it listens on `127.0.0.1`, which
+only programs on the same computer can reach. Two checks stop a web page you happen
+to have open from using that door: requests must carry a loopback `Host`, and a
+browser `Origin` must be OpenLumen itself (or the Vite dev server). The details, and
+what that does not protect against, are in [docs/security.md](docs/security.md).
+
+If you put it on your network (`--listen 0.0.0.0:7878`), anybody on that network
+can change your lights. Put it behind a reverse proxy that does authentication, or
+do not do it.
+
+## Development
+
+```
+crates/lumen-core      effects, layout, scene, parameters (no I/O)
+crates/lumen-openrgb   OpenRGB SDK client (protocol, controller parsing, mock server in tests)
+crates/lumen-daemon    engine thread, hub, backends, REST + WebSocket API, persistence
+web/                   React 19 + Vite + TypeScript + Tailwind 4 UI
+docs/                  architecture, API, protocol notes, security, SignalRGB notes
+```
+
+```sh
+cargo test --workspace                    # 120 tests, a few seconds
+cargo clippy --workspace --all-targets
+cargo fmt --all --check
+
+cd web
+npm test                                  # 29 tests (pure logic: geometry, throttle, frame decoder)
+npm run typecheck
+npm run dev                               # http://localhost:5173, proxies /api and /ws to the daemon
+
+python3 web/e2e/ui_smoke.py               # drives the UI in headless Chrome against a real daemon
+                                          # (needs Playwright for Python and Chrome; see the file header)
+```
+
+For UI work, run the daemon (`cargo run -p lumen-daemon -- --sim`) and `npm run dev`
+side by side. The dev server proxies to `127.0.0.1:7878`; set `OPENLUMEN_DAEMON` to
+point it somewhere else.
+
+More:
+
+- [docs/architecture.md](docs/architecture.md): how a frame travels, threads, decisions, how to add an effect or a backend
+- [docs/api.md](docs/api.md): every REST endpoint, the WebSocket messages and the binary preview format
+- [docs/openrgb-protocol-notes.md](docs/openrgb-protocol-notes.md): the parts of the OpenRGB protocol we use
+- [docs/signalrgb-notes.md](docs/signalrgb-notes.md): what SignalRGB documents publicly, and the plan for lightscript effects
+- [docs/security.md](docs/security.md)
+- [web/DESIGN.md](web/DESIGN.md): the UI's design rules and tokens
+
+## Performance
+
+Measured on the build machine with a release build and the five virtual devices
+(202 LEDs, 60 fps), no hardware attached. Color Cycle was running without a browser,
+Plasma with one:
+
+| | |
+|---|---|
+| Daemon, no browser open | about 0.3 % of one CPU core, about 6 MB of memory |
+| Daemon, UI open and previewing | about 1 % of one CPU core |
+| Time the engine spends on one frame | about 0.13 ms (shown live under the plot) |
+| Stress test: plasma over 6000 LEDs | about 0.5 ms per frame |
+
+An effect is evaluated only where an LED sits, never over the whole canvas, so the
+cost grows with the number of LEDs and not with the 64,000 canvas pixels. The real
+limit is the hardware: how fast a controller accepts colours (see `device_fps`).
+These numbers say nothing about USB latency, which was not measured.
+
+## Roadmap
+
+1. **Try it on real hardware** and fix what that finds. Everything else waits on this.
+2. **Lightscript host**: run SignalRGB-style HTML canvas effects (`<meta>` controls
+   already share a schema with the built-in effects). See
+   [docs/signalrgb-notes.md](docs/signalrgb-notes.md).
+3. **More built-in effects** (audio reactive, screen ambience).
+4. **Native HID drivers** for devices OpenRGB does not cover, as new backends.
+5. **Optional access token** so the API can be used safely from other computers.
+6. **Packaging**: a single installer, start with Windows, tray icon.
+
+## Clean-room statement
+
+SignalRGB is a trademark of its owners. OpenLumen is not affiliated with them and
+contains none of their code, effects, assets or protocols. It was built from
+SignalRGB's *public documentation* only (the effect file format and the device
+plugin API at docs.signalrgb.com), for the sake of interoperability: the goal is that
+one day effects written for that format can run here. No SignalRGB program was
+decompiled, disassembled or inspected to build it, and the six built-in effects are
+original.
+
+OpenRGB is licensed GPL-2.0. OpenLumen does not include or link any OpenRGB code; it
+only speaks to a running OpenRGB over the network, using the protocol OpenRGB
+publishes. That is why OpenLumen can use a different licence.
+
+## Licence
+
+Either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.

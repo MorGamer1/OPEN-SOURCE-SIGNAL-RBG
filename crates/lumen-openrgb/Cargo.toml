@@ -1,0 +1,18 @@
+[package]
+name = "lumen-openrgb"
+description = "Async client for the OpenRGB SDK server protocol (versions 0-5)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+lumen-core = { path = "../lumen-core" }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+# Independent implementation of the same wire protocol, used only to cross-check
+# our serializer/parser in tests/crosscheck.rs.
+openrgb = "0.1.2"

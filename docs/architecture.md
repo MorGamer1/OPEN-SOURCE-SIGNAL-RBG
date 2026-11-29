@@ -1,0 +1,147 @@
+# Architecture
+
+OpenLumen is three Rust crates and one web app.
+
+```
+crates/lumen-core      pure logic: effects, parameters, layout, scene, colour (no I/O, no async)
+crates/lumen-openrgb   OpenRGB SDK client: wire protocol, device description parsing, connection
+crates/lumen-daemon    the program: engine thread, hub, backends, REST + WebSocket API, settings
+web/                   React UI, served by the daemon as static files
+```
+
+`lumen-core` knows nothing about networks. `lumen-openrgb` knows nothing about effects
+(it depends on `lumen-core` only for the `Rgb` type). `lumen-daemon` joins them.
+
+## A frame, from effect to LED
+
+```
+ engine thread (one OS thread, 60 fps by default)
+ ┌─────────────────────────────────────────────────────────────────────────┐
+ │ 1. apply queued commands (switch effect, move a device, ...)            │
+ │ 2. effect.update(dt, params)         advance the animation, once        │
+ │ 3. for each enabled device, for each LED:                               │
+ │      pixel  = placement.xy + (led.xy + 0.5) * placement.scale           │
+ │      colour = effect.color_at(pixel)                                    │
+ │      colour = colour * (master brightness * device brightness)          │
+ │      colour = gamma_lut[colour]          out = in ^ gamma               │
+ │ 4. hub.push(device, colours)       identical frames are dropped         │
+ └─────────────────────────────────────────────────────────────────────────┘
+                                   │  one `watch` channel per device
+                                   ▼
+ tokio runtime
+ ┌─────────────────────────────────────────────────────────────────────────┐
+ │ backend task (one per connection)                                       │
+ │    wake  ->  collect every device that changed  ->  ONE write           │
+ │    ->  client.sync() (wait until the server has processed it)           │
+ │    ->  sleep until the next slot of `device_fps`                        │
+ └─────────────────────────────────────────────────────────────────────────┘
+                                   │  TCP, OpenRGB SDK protocol
+                                   ▼
+                          OpenRGB server  ->  hardware
+```
+
+Things worth knowing about this path:
+
+- **The effect is evaluated per LED, not per pixel.** The canvas is 320 x 200 = 64,000
+  pixels, but a typical setup has a few hundred LEDs. `Effect::color_at(x, y)` is a pure
+  function of position for the frame prepared by `update`, so a frame costs one call per
+  LED. The full canvas is painted only for the UI preview.
+- **The newest frame wins.** The hub keeps one `watch` channel per device. A backend that is
+  slower than the engine sees only the latest colours, never a queue of stale ones. A slow
+  device cannot slow the engine, the UI, or another connection.
+- **A static effect is silent.** `Hub::push` drops a frame identical to the previous one, so
+  Solid Color puts nothing on the wire after the first frame.
+- **`sync()` paces the sender.** After each batch the backend asks the server a cheap
+  question (`controller count`) and waits for the answer. The server handles one
+  connection's packets in order, so the answer means the batch is done. Without this, a
+  slow device lets frames pile up in socket buffers and the lights lag seconds behind.
+- **Animation uses accumulated time.** Phases advance by `dt * speed` and wrap, so moving
+  a speed slider never makes the animation jump and nothing loses precision over weeks of
+  uptime. A long stall (sleep, debugger) advances by at most 0.25 s.
+
+## Threads and channels
+
+| Part | Runs on | Talks to the rest through |
+|---|---|---|
+| Engine (`engine.rs`) | its own OS thread; paced with `recv_timeout`, late frames are skipped, not queued | commands arrive on an `mpsc` channel, each with a `oneshot` reply; it publishes an immutable snapshot the API reads without locks |
+| Hub (`hub.rs`) | shared | a `watch` channel per device, a `Notify` per backend |
+| Backends (`backends/`) | tokio tasks, one per connection | the hub; each reports a status the API lists |
+| HTTP + WebSocket (`api.rs`) | tokio | engine commands; a `changes` broadcast tells WebSocket sessions to resend the state; a `preview` broadcast carries binary frames |
+| Settings (`persist.rs`) | tokio task | writes the JSON file a moment after the last change, through a temporary file and a rename, so a crash never leaves half a file |
+
+The engine has its own thread so frame pacing does not depend on how busy the async runtime
+is. The API never touches engine state directly: every change is a command that is
+validated by the engine and answered with `204` or an error.
+
+The preview is built only while at least one WebSocket is listening, at 20 per second, at a
+quarter of the canvas resolution. With the UI closed the engine does nothing but the steps
+above.
+
+## The OpenRGB backend
+
+One task per connection (`backends/openrgb.rs`):
+
+1. Connect, negotiate the protocol version, name the client "OpenLumen".
+2. Read every controller. Turn its zones into LED positions (`backends/layout.rs`): matrix
+   zones keep their map, linear zones become a row, loop zones a circle, and zones are
+   stacked top to bottom with an empty row between them. The function always returns exactly
+   one point per LED, whatever the server sent.
+3. Give each device a stable id, `<connection>:<slug of the name>` (serial, location or
+   index is added if two devices share a name), and register it with the hub.
+4. If a device's active mode does not take per-LED colours, send `SETCUSTOMMODE` so the server switches it to its Direct/Custom mode.
+5. Stream frames as described above. When the server reports that its device list changed,
+   read it again, keeping the placement of devices that are still there.
+6. If anything fails, drop the devices of this connection, report the reason, and retry with
+   a backoff from 0.5 s to 10 s. A session that lasted at least 10 s resets the backoff.
+
+Several connections run side by side and know nothing about each other.
+
+Protocol details are in [openrgb-protocol-notes.md](openrgb-protocol-notes.md).
+
+## Decisions
+
+| Decision | Why | What it costs |
+|---|---|---|
+| Rust daemon + web UI, not one desktop app | The lights must keep running with no window open, and frame pacing should not share a thread with a UI. A browser tab is a free, familiar UI that can also be opened on a second monitor. | Two build tools (Cargo and Node). The UI is a separate program that talks over HTTP. |
+| OpenRGB first | It already knows a very large range of hardware. Writing USB drivers for even a handful of devices would be most of the work, and this project is about the engine and the UI. | OpenRGB must be installed and must support your devices. Frames cross a TCP socket. |
+| Evaluate effects per LED | Cost scales with LEDs, not canvas pixels. | An HTML "lightscript" host (planned) must paint the whole canvas each frame, so it is the heavier kind of effect. The trait already allows for both. |
+| Latest frame wins | Lag never builds up; slow hardware just skips frames. | A device cannot be sent every frame of a fast effect. `device_fps` makes that explicit. |
+| Loopback only, no login | The simplest safe model for a personal tool. | See [security.md](security.md): it must not be exposed to a network as it is. |
+| Device ids from names | OpenRGB (protocol 5 and below) gives devices no permanent identity. | Renaming a device in OpenRGB makes OpenLumen see a new device. |
+| One shared canvas, fixed 320 x 200 | Same idea as SignalRGB's canvas: every effect and every layout speaks the same coordinates, and layouts do not depend on the effect. | The canvas aspect ratio is not configurable yet. |
+
+## Adding things
+
+**An effect.** In `crates/lumen-core/src/effects.rs`: write a struct that implements
+`Effect` (`update` once per frame, `color_at(x, y)` per LED, no side effects), then add an
+`EffectDef` to `REGISTRY` with an id, a name, a description, the parameter specs, and a
+constructor. Nothing else is needed: the API lists the effect, validates its parameters
+against the specs, and the UI draws its controls from them. Parameter types are `number`,
+`hue`, `boolean`, `color`, `textfield` and `list`, the same names SignalRGB uses in its
+effect files.
+
+**A backend.** In `crates/lumen-daemon/src/backends/`: a module with `pub async fn run(...)`
+that registers devices with the hub (`Hub::add`), drains each device's `watch` receiver,
+and reports through a `StatusHandle`. Add a variant to `BackendConfig` and an arm to
+`Manager::launch`. The UI shows any backend generically; only the "Add connection" dialog
+needs to learn the new kind.
+
+**An API field.** Add it to the command and its validation in `engine.rs`, to the
+snapshot if the UI should see it, and to `web/src/api/types.ts`. Keep unknown fields
+rejected (`deny_unknown_fields`): it turns typos into clear errors.
+
+## Tests
+
+| Where | What it covers |
+|---|---|
+| `lumen-core` unit tests | effects, parameter validation, sampling geometry, gamma, brightness |
+| `lumen-openrgb` unit tests, `tests/client.rs`, `tests/crosscheck.rs` | framing; parsing for protocol versions 0 to 5; version negotiation; timeouts and hang-ups; concurrent requests; truncated data (every truncation is an error, never a panic). `crosscheck.rs` also checks our packets against an independent client library (protocol 3 only). A scripted mock server lives in `tests/common`. |
+| `lumen-daemon` unit tests | hub, layout derivation, guard, persistence, preview encoding, engine behaviour |
+| `lumen-daemon/tests/e2e.rs` | the whole daemon against the mock OpenRGB server: frames on the wire, reconnect, hot-plug, two servers, API validation, the guard on the real router, WebSocket state and preview frames |
+| `web` (vitest) | geometry and hit-testing, throttling, preview frame decoder (against a frame captured from the real daemon) |
+
+The UI has no component tests. Instead `web/e2e/ui_smoke.py` starts the real daemon with
+virtual devices, opens the UI in headless Chrome, and drives it like a person (drag, resize,
+keyboard nudges, sliders, typing a colour, switches, the connection dialog, removal). Each
+step is checked against the daemon's state over the API. It needs Playwright for Python and
+a Chrome or Chromium; its header explains how to run it.

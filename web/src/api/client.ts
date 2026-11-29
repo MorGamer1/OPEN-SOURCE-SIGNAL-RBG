@@ -1,0 +1,61 @@
+import type { DaemonState, DevicePatch, EffectInfo, NewBackend, ParamValue, SettingsPatch } from './types';
+
+/** A request the daemon refused. `message` is the daemon's own explanation. */
+export class ApiError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
+async function request(method: string, path: string, body?: unknown): Promise<Response> {
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method,
+      headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    throw new ApiError(0, "Can't reach the OpenLumen daemon.");
+  }
+  if (res.ok) return res;
+  let message = `The daemon answered ${res.status}.`;
+  try {
+    const data: unknown = await res.json();
+    if (data && typeof data === 'object' && 'error' in data && typeof data.error === 'string') message = data.error;
+  } catch {
+    // Not JSON; keep the generic message.
+  }
+  throw new ApiError(res.status, message);
+}
+
+async function send(method: string, path: string, body?: unknown): Promise<void> {
+  await request(method, path, body);
+}
+
+async function read<T>(path: string): Promise<T> {
+  const res = await request('GET', path);
+  return (await res.json()) as T;
+}
+
+export const api = {
+  state: () => read<DaemonState>('/api/state'),
+  effects: () => read<EffectInfo[]>('/api/effects'),
+  /** Switches effect. Without `params` the effect starts from its defaults. */
+  setEffect: (id: string, params?: Record<string, ParamValue>) => send('PUT', '/api/effect', { id, params }),
+  setParams: (params: Record<string, ParamValue>) => send('PATCH', '/api/effect/params', params),
+  setSettings: (patch: SettingsPatch) => send('PATCH', '/api/settings', patch),
+  patchDevice: (id: string, patch: DevicePatch) => send('PATCH', `/api/devices/${encodeURIComponent(id)}`, patch),
+  resetLayout: () => send('POST', '/api/layout/reset'),
+  addBackend: (backend: NewBackend) => send('POST', '/api/backends', backend),
+  removeBackend: (id: string) => send('DELETE', `/api/backends/${encodeURIComponent(id)}`),
+};
+
+/** Address of the live socket, on the same host that served this page. */
+export function socketUrl(): string {
+  const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
+  return `${scheme}://${location.host}/ws`;
+}
