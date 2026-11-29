@@ -104,6 +104,15 @@ switches a mode or sends a colour. A short report is printed and a full one is s
 `openlumen-probe.json` (serial numbers are left out). If a device is missing from this report
 too, the cause is on OpenRGB's side: check its own Devices tab.
 
+**Windows: USB devices show up, RAM and motherboard do not.** USB devices are the easy part.
+RAM and motherboard lighting are reached over SMBus, which needs OpenRGB to run as
+administrator and its low-level driver to load. Start there. Read OpenRGB's Log Console for
+driver errors, and check whether Windows Security quarantined the driver. Some RAM kits only
+appear after the maker's own software (for example MSI Center) has been run once. OpenRGB's
+[FAQ](https://openrgb-wiki.readthedocs.io/en/latest/Frequently-Asked-Questions/) covers the
+basics, but its driver advice may be out of date. The probe says "All N listed devices are on
+HID/USB" when this is what is happening.
+
 ## Using it
 
 | Where | What you do |

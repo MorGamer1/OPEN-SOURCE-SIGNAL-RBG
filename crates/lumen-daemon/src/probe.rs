@@ -110,6 +110,10 @@ pub struct DeviceReport {
     /// `none`, or `hidden (N characters)`. The serial itself is never written.
     pub serial: String,
     pub location: String,
+    /// How the device is connected, guessed from the start of its location: `hid` (USB and
+    /// similar), `i2c` (RAM, motherboard and some graphics cards, reached over SMBus), `other`
+    /// or `unknown`.
+    pub bus: String,
     pub leds: usize,
     /// False when OpenLumen skips the device because it has no LEDs.
     pub usable: bool,
@@ -181,6 +185,21 @@ fn hide(serial: &str) -> String {
         "none".into()
     } else {
         format!("hidden ({} characters)", serial.chars().count())
+    }
+}
+
+/// Guesses how a device is connected from the text OpenRGB gives as its location
+/// ("HID: ...", "I2C: ..."). A guess: OpenRGB documents no fixed format.
+fn bus_of(location: &str) -> &'static str {
+    let l = location.trim_start().to_ascii_lowercase();
+    if l.starts_with("hid") || l.starts_with("usb") {
+        "hid"
+    } else if l.starts_with("i2c") || l.starts_with("smbus") {
+        "i2c"
+    } else if l.is_empty() {
+        "unknown"
+    } else {
+        "other"
     }
 }
 
@@ -303,6 +322,7 @@ pub fn analyse(controllers: &[Controller]) -> (Vec<DeviceReport>, Vec<Finding>) 
             kind: c.device_type.name().to_string(),
             serial: hide(&c.serial),
             location: c.location.clone(),
+            bus: bus_of(&c.location).to_string(),
             leds: n,
             usable,
             active_mode: active.map(|m| m.name.clone()),
@@ -373,6 +393,30 @@ pub fn global_findings(server_protocol: u32, protocol_used: u32, listed: usize, 
         );
     }
     out
+}
+
+/// Notes what is missing from the whole list. The usual case on Windows: every listed device
+/// is on USB and no RAM or motherboard shows up, because OpenRGB's SMBus access is not working.
+pub fn coverage_findings(devices: &[DeviceReport]) -> Vec<Finding> {
+    let has = |kind: &str| devices.iter().any(|d| d.kind == kind);
+    if devices.is_empty() || has("dram") || has("motherboard") {
+        return Vec::new();
+    }
+    let all_usb = devices.iter().all(|d| d.bus == "hid");
+    let what = if all_usb {
+        format!("All {} listed devices are on HID/USB, and none is on I2C/SMBus. None is RAM or a motherboard.", devices.len())
+    } else {
+        "None of the listed devices is RAM or a motherboard.".to_string()
+    };
+    vec![Finding {
+        level: Level::Info,
+        device: None,
+        message: format!(
+            "{what} If your PC has RGB RAM or lighting on its motherboard, OpenRGB is not reaching them, so OpenLumen cannot either. \
+             On Windows that usually means OpenRGB's SMBus driver is not working: run OpenRGB as administrator, read its Log Console for driver errors, \
+             and check whether Windows Security quarantined the driver. Some RAM only shows up after the maker's own app (for example MSI Center) has been run once."
+        ),
+    }]
 }
 
 /// A plain-language hint for a failed connection.
@@ -449,6 +493,7 @@ pub async fn collect(address: &str, raw: bool) -> Report {
         findings.push(Finding { level: Level::Problem, device: Some(format!("[{}]", u.index)), message });
     }
     findings.extend(global_findings(client.server_protocol_version(), protocol, devices.len(), report.unreadable.len()));
+    findings.extend(coverage_findings(&devices));
     findings.sort_by_key(|f| f.level); // stable: devices keep their order within a level
     report.devices = devices;
     report.findings = findings;
@@ -476,12 +521,15 @@ pub fn render_text(r: &Report) -> String {
     let skipped = r.devices.iter().filter(|d| !d.usable).count();
     s.push_str(&format!("Connected. The server speaks protocol {theirs}; OpenLumen uses {used}.\n"));
     s.push_str(&format!(
-        "{} listed, {} usable by OpenLumen, {} skipped, {} could not be read.\n\n",
+        "{} listed, {} usable by OpenLumen, {} skipped, {} could not be read.\n",
         r.devices.len() + r.unreadable.len(),
         r.devices.len() - skipped,
         skipped,
         r.unreadable.len()
     ));
+    let on = |bus: &str| r.devices.iter().filter(|d| d.bus == bus).count();
+    let other = r.devices.len() - on("hid") - on("i2c");
+    s.push_str(&format!("By connection: {} HID/USB, {} I2C/SMBus, {} other.\n\n", on("hid"), on("i2c"), other));
 
     for d in &r.devices {
         s.push_str(&format!("[{}] {} ({}, {})\n", d.index, d.name, d.kind, if d.vendor.is_empty() { "unknown vendor" } else { &d.vendor }));
@@ -752,6 +800,7 @@ mod tests {
         let text = render_text(&report);
         assert!(text.contains("10.0.0.5:6742") && text.contains("[0] Good (keyboard, ACME)") && text.contains("[1] Ghost"));
         assert!(text.contains("2 listed, 1 usable by OpenLumen, 1 skipped, 0 could not be read"));
+        assert!(text.contains("By connection: 2 HID/USB, 0 I2C/SMBus, 0 other."));
         assert!(text.contains("[warning]") && text.contains("no LEDs: skipped by OpenLumen"));
         assert!(text.is_ascii(), "the console report must be ASCII");
     }
@@ -763,5 +812,49 @@ mod tests {
         report.hint = Some(hint_for(&Error::Io(std::io::ErrorKind::ConnectionRefused.into())));
         let text = render_text(&report);
         assert!(text.contains("Could not connect") && text.contains("Start OpenRGB"));
+    }
+
+    fn on_bus(index: u32, name: &str, kind: u32, location: &str) -> Controller {
+        let mut c = ctrl(index, name, vec![zone("Z", ZoneType::Linear, 2, 0, None)], 2);
+        c.device_type = DeviceType(kind);
+        c.location = location.into();
+        c
+    }
+
+    #[test]
+    fn the_connection_is_guessed_from_the_location() {
+        assert_eq!(bus_of("HID: \\\\?\\hid#vid_046d&pid_c33c"), "hid");
+        assert_eq!(bus_of("HID: /dev/hidraw3"), "hid");
+        assert_eq!(bus_of("I2C: PIIX4 SMBus, address 0x58"), "i2c");
+        assert_eq!(bus_of("COM3"), "other");
+        assert_eq!(bus_of(""), "unknown");
+    }
+
+    #[test]
+    fn a_list_of_only_usb_devices_gets_the_missing_ram_and_motherboard_note() {
+        let (devices, _) = analyse(&[on_bus(0, "Keyboard", 5, "HID: a"), on_bus(1, "Mouse", 6, "HID: b")]);
+        let notes = coverage_findings(&devices);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].level, Level::Info);
+        assert!(notes[0].device.is_none());
+        assert!(notes[0].message.contains("All 2 listed devices are on HID/USB, and none is on I2C/SMBus"));
+        assert!(notes[0].message.contains("run OpenRGB as administrator"));
+    }
+
+    #[test]
+    fn a_mixed_list_without_ram_or_motherboard_gets_the_shorter_note() {
+        let (devices, _) = analyse(&[on_bus(0, "Keyboard", 5, "HID: a"), on_bus(1, "Graphics card", 2, "I2C: gpu bus, address 0x29")]);
+        let notes = coverage_findings(&devices);
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].message.starts_with("None of the listed devices is RAM or a motherboard."));
+    }
+
+    #[test]
+    fn ram_or_a_motherboard_in_the_list_means_no_note() {
+        for kind in [1, 0] {
+            let (devices, _) = analyse(&[on_bus(0, "Keyboard", 5, "HID: a"), on_bus(1, "Board or RAM", kind, "I2C: bus, address 0x58")]);
+            assert!(coverage_findings(&devices).is_empty(), "device type {kind}");
+        }
+        assert!(coverage_findings(&[]).is_empty(), "an empty list has its own finding");
     }
 }

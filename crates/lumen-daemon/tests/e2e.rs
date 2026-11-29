@@ -527,6 +527,8 @@ async fn the_probe_reads_a_server_and_never_touches_a_device() {
     assert_eq!(report.devices[1].name, "Test Strip");
     assert!(report.findings.iter().any(|f| f.message.contains("Its active mode \"Static\"")), "{:?}", report.findings);
     assert!(report.findings.iter().any(|f| f.message.contains("2 zone segments")));
+    assert!(report.devices.iter().all(|d| d.bus == "hid"), "the mock's locations start with HID");
+    assert!(report.findings.iter().any(|f| f.device.is_none() && f.message.contains("None is RAM or a motherboard")));
     assert!(!serde_json::to_string(&report).unwrap().contains("SERIAL"), "the serial number must stay out of the report");
 
     // Read-only: nothing that changes a device was ever sent.
