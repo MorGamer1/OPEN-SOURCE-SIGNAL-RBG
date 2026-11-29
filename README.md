@@ -218,6 +218,7 @@ More:
 - [docs/openrgb-protocol-notes.md](docs/openrgb-protocol-notes.md): the parts of the OpenRGB protocol we use
 - [docs/signalrgb-notes.md](docs/signalrgb-notes.md): what SignalRGB documents publicly, and the plan for lightscript effects
 - [docs/security.md](docs/security.md)
+- [docs/licences.md](docs/licences.md): the licence policy, what ships under which licence, how to check
 - [web/DESIGN.md](web/DESIGN.md): the UI's design rules and tokens
 
 ## Performance
@@ -245,7 +246,9 @@ These numbers say nothing about USB latency, which was not measured.
    already share a schema with the built-in effects). See
    [docs/signalrgb-notes.md](docs/signalrgb-notes.md).
 3. **More built-in effects** (audio reactive, screen ambience).
-4. **Native HID drivers** for devices OpenRGB does not cover, as new backends.
+4. **Native HID drivers**: not planned for now. OpenRGB stays the hardware layer. Reconsidered
+   only if a device you own is not supported by OpenRGB (see [docs/licences.md](docs/licences.md)
+   for the licence side).
 5. **Optional access token** so the API can be used safely from other computers.
 6. **Packaging**: a single installer, start with Windows, tray icon.
 
@@ -261,8 +264,14 @@ original.
 
 OpenRGB is licensed GPL-2.0. OpenLumen does not include or link any OpenRGB code; it
 only speaks to a running OpenRGB over the network, using the protocol OpenRGB
-publishes. That is why OpenLumen can use a different licence.
+publishes. That is why OpenLumen can use a different licence. The only GPL-licensed
+crate in the dependency tree is an independent OpenRGB client library used by the
+cross-check tests; it is never part of the program. The full policy is in
+[docs/licences.md](docs/licences.md).
 
 ## Licence
 
 Either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
+
+Dependency licences are listed in [docs/third-party-licences.md](docs/third-party-licences.md)
+and checked with `python3 scripts/licences.py check`.
