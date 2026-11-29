@@ -217,6 +217,11 @@ impl Manager {
         });
     }
 
+    /// Replaces every split at once (applying a saved layout).
+    pub fn replace_splits(&self, all: BTreeMap<String, Vec<PartConfig>>) {
+        self.splits.send_replace(Arc::new(all));
+    }
+
     /// An unused id for a new backend of this kind: `openrgb`, `openrgb-2`, ...
     pub fn free_id(&self, base: &str) -> String {
         let running = lock(&self.running);

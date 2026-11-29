@@ -759,3 +759,163 @@ async fn saved_parts_are_applied_when_the_device_appears_and_bad_ones_are_ignore
     assert!(device(&state, "rig:test-strip").is_some());
     r.daemon.shutdown().await;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Presets and layouts
+// ---------------------------------------------------------------------------------------------
+
+fn close(a: &Value, b: f64) -> bool {
+    a.as_f64().is_some_and(|v| (v - b).abs() < 1e-4)
+}
+
+#[tokio::test]
+async fn a_look_can_be_saved_as_a_preset_and_applied_again() {
+    let r = rig(vec![TestController::strip()]).await;
+    r.wait_state("connected", connected(1)).await;
+
+    let (s, b) = r.call(Method::PUT, "/api/effect", Some(json!({"id": "plasma", "params": {"speed": 7}}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    let (s, b) = r.call(Method::PATCH, "/api/settings", Some(json!({"brightness": 0.4, "gamma": 1.5}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+
+    // Names with spaces work, and the list in the state says what each preset is.
+    let (s, b) = r.call(Method::PUT, "/api/presets/Night%20mode", None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    let state = r.state();
+    let preset = &state["presets"][0];
+    assert_eq!((preset["name"].as_str(), preset["effect"].as_str()), (Some("Night mode"), Some("plasma")));
+    assert!(close(&preset["brightness"], 0.4) && close(&preset["gamma"], 1.5));
+    assert_eq!(r.daemon.app.persist.read(|c| c.presets.len()), 1, "and it is saved");
+
+    // Change everything, then apply it.
+    r.solid("#ff0000").await;
+    let (s, _) = r.call(Method::PATCH, "/api/settings", Some(json!({"brightness": 1.0, "gamma": 1.0}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, b) = r.call(Method::POST, "/api/presets/Night%20mode/apply", None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    let state = r.state();
+    assert_eq!(state["effect"]["id"], "plasma");
+    assert!(close(&state["effect"]["values"]["speed"], 7.0));
+    assert!(close(&state["brightness"], 0.4) && close(&state["gamma"], 1.5));
+
+    // Saving under the same name replaces it; a bad name, a full list and a missing one are refused.
+    let (s, _) = r.call(Method::PUT, "/api/presets/Night%20mode", None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert_eq!(r.state()["presets"].as_array().unwrap().len(), 1);
+    let (s, b) = r.call(Method::PUT, "/api/presets/%20%20", None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    assert!(b.contains("1 to 40 characters"), "{b}");
+    let (s, _) = r.call(Method::POST, "/api/presets/Nope/apply", None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    let (s, _) = r.call(Method::DELETE, "/api/presets/Night%20mode", None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert!(r.state()["presets"].as_array().unwrap().is_empty());
+    let (s, _) = r.call(Method::DELETE, "/api/presets/Night%20mode", None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_preset_whose_effect_is_gone_changes_nothing() {
+    use lumen_daemon::config::{EffectConfig, PresetConfig};
+    let r = rig_with(vec![TestController::strip()], |cfg| {
+        cfg.presets.insert(
+            "Old".into(),
+            PresetConfig { effect: EffectConfig { id: "no_such_effect".into(), params: Default::default() }, brightness: 0.2, gamma: 2.0 },
+        );
+    })
+    .await;
+    r.wait_state("connected", connected(1)).await;
+    let before = r.state();
+    let (s, _) = r.call(Method::POST, "/api/presets/Old/apply", None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "an unknown effect is refused");
+    let after = r.state();
+    assert_eq!(
+        (after["effect"]["id"].clone(), after["brightness"].clone()),
+        (before["effect"]["id"].clone(), before["brightness"].clone())
+    );
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_layout_remembers_where_devices_sit_and_how_they_are_split() {
+    let r = rig(vec![TestController::keyboard(), TestController::strip()]).await;
+    r.wait_state("connected", connected(2)).await;
+
+    // Arrange: put the strip somewhere, split the keyboard, put one part somewhere.
+    let (s, b) = r.call(Method::PATCH, "/api/devices/rig:test-strip", Some(json!({"x": 100, "y": 60}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    let (s, b) = r.call(Method::PUT, "/api/splits/rig:test-keyboard", Some(parts_body())).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    r.wait_state("split", |s| device(s, "rig:test-keyboard~keys").is_some()).await;
+    let (s, b) = r.call(Method::PATCH, "/api/devices/rig:test-keyboard~keys", Some(json!({"x": 200, "y": 10, "enabled": false}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+
+    let (s, b) = r.call(Method::PUT, "/api/layouts/Desk", None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    let layout = r.state()["layouts"][0].clone();
+    assert_eq!(layout["name"], "Desk");
+    assert_eq!(layout["parts"], 2, "two parts");
+
+    // Take it apart: unsplit, move the strip, light the keys again.
+    let (s, _) = r.call(Method::PUT, "/api/splits/rig:test-keyboard", Some(json!({"parts": []}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    r.wait_state("whole again", |s| device(s, "rig:test-keyboard").is_some() && device(s, "rig:test-keyboard~keys").is_none()).await;
+    let (s, _) = r.call(Method::PATCH, "/api/devices/rig:test-strip", Some(json!({"x": 5, "y": 5}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+
+    // Apply it: the split comes back, and everything is where it was.
+    let (s, b) = r.call(Method::POST, "/api/layouts/Desk/apply", None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    let state = r
+        .wait_state("the saved arrangement is back", |s| {
+            device(s, "rig:test-keyboard~keys").is_some_and(|d| close(&d["placement"]["x"], 200.0) && d["enabled"] == false)
+        })
+        .await;
+    assert!(device(&state, "rig:test-keyboard").is_none(), "the whole keyboard is gone again");
+    let strip = device(&state, "rig:test-strip").unwrap();
+    assert!(close(&strip["placement"]["x"], 100.0) && close(&strip["placement"]["y"], 60.0));
+    assert_eq!(state["splits"]["rig:test-keyboard"].as_array().unwrap().len(), 2);
+    assert_eq!(r.daemon.app.persist.read(|c| c.splits.len()), 1, "the splits are saved again too");
+
+    let (s, _) = r.call(Method::POST, "/api/layouts/Nope/apply", None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, _) = r.call(Method::DELETE, "/api/layouts/Desk", None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert!(r.state()["layouts"].as_array().unwrap().is_empty());
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn applying_a_layout_packs_devices_it_does_not_know_into_free_spots() {
+    let r = rig(vec![TestController::keyboard(), TestController::strip()]).await;
+    r.wait_state("connected", connected(2)).await;
+    // A layout that only knows the keyboard, parked in the middle.
+    r.daemon.app.persist.update(|c| {
+        c.layouts.insert(
+            "Only keyboard".into(),
+            lumen_daemon::config::LayoutConfig {
+                devices: [(
+                    "rig:test-keyboard".to_string(),
+                    lumen_daemon::config::DeviceConfig { x: 4.0, y: 4.0, scale: 8.0, enabled: true, brightness: 1.0 },
+                )]
+                .into(),
+                splits: Default::default(),
+            },
+        );
+    });
+    let (s, b) = r.call(Method::POST, "/api/layouts/Only%20keyboard/apply", None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    let state = r.state();
+    let kb = device(&state, "rig:test-keyboard").unwrap();
+    let strip = device(&state, "rig:test-strip").unwrap();
+    assert!(close(&kb["placement"]["scale"], 8.0));
+    // The strip was not in the layout, so it got a spot of its own and does not sit on the keyboard.
+    let kb_right = 4.0 + kb["grid"]["w"].as_f64().unwrap() * 8.0;
+    let kb_bottom = 4.0 + kb["grid"]["h"].as_f64().unwrap() * 8.0;
+    let (sx, sy) = (strip["placement"]["x"].as_f64().unwrap(), strip["placement"]["y"].as_f64().unwrap());
+    assert!(sx >= kb_right || sy >= kb_bottom, "the strip at ({sx}, {sy}) overlaps the keyboard");
+    assert!(r.daemon.app.persist.read(|c| c.devices.contains_key("rig:test-strip")), "and its place is remembered");
+    r.daemon.shutdown().await;
+}

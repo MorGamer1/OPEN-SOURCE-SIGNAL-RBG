@@ -20,6 +20,12 @@ The web UI uses nothing but this API, so anything the UI can do, a script can do
 | `PATCH /api/settings` | Master brightness, gamma, frame rates |
 | `PATCH /api/devices/{id}` | Move, resize, switch on/off, dim one device |
 | `PUT /api/splits/{id}` | Split a device into parts (fans, strips), or put it back together |
+| `PUT /api/presets/{name}` | Save the current look under a name |
+| `POST /api/presets/{name}/apply` | Apply a saved look |
+| `DELETE /api/presets/{name}` | Delete a saved look |
+| `PUT /api/layouts/{name}` | Save where the devices sit, and how they are split, under a name |
+| `POST /api/layouts/{name}/apply` | Apply a saved layout |
+| `DELETE /api/layouts/{name}` | Delete a saved layout |
 | `POST /api/layout/reset` | Pack all devices onto the canvas again |
 | `GET /api/backends` | Connection status |
 | `POST /api/backends` | Add a connection |
@@ -66,6 +72,8 @@ percent-encode it (`%3A`).
     }
   ],
   "splits": {},
+  "presets": [{ "name": "Night mode", "effect": "plasma", "brightness": 0.4, "gamma": 1.5 }],
+  "layouts": [{ "name": "Desk", "devices": 5, "parts": 0 }],
   "settings": { "device_fps": 30 },
   "backends": [
     { "id": "openrgb", "kind": "openrgb", "state": "connected", "message": "", "devices": 3, "address": "127.0.0.1:6742" }
@@ -87,6 +95,8 @@ percent-encode it (`%3A`).
 | `devices[].placement` | Where the device sits on the canvas: top-left corner `x`, `y` in canvas pixels, and `scale`, canvas pixels per grid cell. |
 | `devices[].kind` | `keyboard`, `mouse`, `cooler`, `ledstrip`, `motherboard`, `gpu`, `dram`, ... |
 | `devices[].controller` | The whole device this one belongs to (its `id`, `name` and total `leds`). For an unsplit device it is the device itself; for a part it is the device that was split. `zones` lists its zones that have LEDs (a lighting header, a keyboard matrix, ...) with their `first` LED (from 0) and `count`. `null` for virtual devices, which cannot be split. |
+| `presets` | Saved looks: `name`, the `effect` id it uses, and its master `brightness` and `gamma`. |
+| `layouts` | Saved arrangements: `name`, how many `devices` it positions and how many `parts` it splits devices into. |
 | `splits` | Devices that are split into parts, keyed by the id of the device that is split. Each value is the list of parts as it was sent. |
 | `settings.device_fps` | Most updates per second any one device receives, 1 to 120. |
 | `backends[].state` | `connecting`, `connected` or `error`. `message` explains an error. `address` is `null` for virtual devices. |
@@ -168,6 +178,26 @@ parts). `404` if there is no such device. An empty list puts the device back tog
 are saved in the settings file (`splits`) and applied again whenever the device appears; saved
 parts that no longer fit the device (say its LED count changed) are ignored, and the device is
 shown whole.
+
+### Presets and layouts
+
+A **preset** is a look: the effect with all its settings, plus the master brightness and gamma.
+A **layout** is an arrangement: where every device sits on the canvas, whether it is lit and how
+bright it is, and how devices are split into parts. Both are saved in the settings file, by name.
+
+```sh
+curl -X PUT  localhost:7878/api/presets/Night%20mode            # save the current look
+curl -X POST localhost:7878/api/presets/Night%20mode/apply      # apply it
+curl -X PUT  localhost:7878/api/layouts/Desk                    # save the current arrangement
+curl -X POST localhost:7878/api/layouts/Desk/apply
+curl -X DELETE localhost:7878/api/presets/Night%20mode
+```
+
+Names are 1 to 40 characters, spaces and any letters allowed (percent-encode them in the path),
+and saving under an existing name replaces it. At most 100 of each. `400` for a bad name or a full
+list, `404` for a name that is not saved. A preset whose effect no longer exists is refused with
+`404` and changes nothing. Applying a layout puts every device it knows where it says, restores
+the splits, and packs devices the layout does not know into free spots.
 
 `POST /api/layout/reset` places every device on the canvas again. Each gets a default size
 (at most about 90 canvas pixels across, smaller if it would not fit) and the first free

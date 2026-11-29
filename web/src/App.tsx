@@ -3,6 +3,7 @@ import { api } from './api/client';
 import type { DaemonState } from './api/types';
 import { ConnectionDialog, type ConnectionKind } from './components/ConnectionDialog';
 import { DeviceList } from './components/DeviceList';
+import { SavedList } from './components/SavedList';
 import { DevicePanel } from './components/DevicePanel';
 import { EffectList } from './components/EffectList';
 import { EffectPanel } from './components/EffectPanel';
@@ -98,6 +99,28 @@ export default function App() {
           </div>
           <div className="order-5 border-t border-hairline bg-panel md:order-none md:border-t-0 md:bg-transparent">
             <DeviceList backends={state.backends} devices={devices} selectedId={selectedId} onSelect={setSelectedId} onAdd={() => setDialog('openrgb')} />
+          </div>
+          <div className="order-6 border-t border-hairline bg-panel md:order-none md:border-t md:bg-transparent">
+            <SavedList
+              title="Presets"
+              noun="preset"
+              hint="A look: the effect with its settings, and the master brightness and gamma."
+              items={(state.presets ?? []).map((p) => ({ name: p.name, detail: `${effects.find((e) => e.id === p.effect)?.name ?? p.effect}, ${Math.round(p.brightness * 100)}%` }))}
+              onSave={api.savePreset}
+              onApply={api.applyPreset}
+              onDelete={api.deletePreset}
+            />
+          </div>
+          <div className="order-7 border-t border-hairline bg-panel md:order-none md:border-t md:bg-transparent">
+            <SavedList
+              title="Layouts"
+              noun="layout"
+              hint="Where every device sits on the plot, which are lit, and how devices are split into parts."
+              items={(state.layouts ?? []).map((l) => ({ name: l.name, detail: `${l.devices} placed${l.parts > 0 ? `, ${l.parts} parts` : ''}` }))}
+              onSave={api.saveLayout}
+              onApply={api.applyLayout}
+              onDelete={api.deleteLayout}
+            />
           </div>
         </div>
 

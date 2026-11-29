@@ -108,6 +108,24 @@ export interface DaemonState {
   backends: Backend[];
   /** Devices split into parts, by the id of the device that is split. */
   splits: Record<string, PartConfig[]>;
+  presets: PresetInfo[];
+  layouts: LayoutInfo[];
+}
+
+/** A saved look: an effect with its settings, and the master brightness and gamma. */
+export interface PresetInfo {
+  name: string;
+  /** Id of the effect it uses. */
+  effect: string;
+  brightness: number;
+  gamma: number;
+}
+
+/** A saved arrangement of the devices on the canvas. */
+export interface LayoutInfo {
+  name: string;
+  devices: number;
+  parts: number;
 }
 
 export interface DevicePatch {

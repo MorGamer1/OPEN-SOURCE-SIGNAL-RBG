@@ -8,6 +8,8 @@
 //! PATCH  /api/settings          {"brightness", "gamma", "fps", "device_fps"}
 //! PATCH  /api/devices/{id}      {"x", "y", "scale", "enabled", "brightness"}
 //! PUT    /api/splits/{id}       {"parts": [{"name", "first", "count", "shape"}]}
+//! PUT    /api/presets/{name}    save the current look; POST .../apply, DELETE
+//! PUT    /api/layouts/{name}    save the current arrangement; POST .../apply, DELETE
 //! POST   /api/layout/reset      pack all devices onto the canvas again
 //! GET    /api/backends          connection status of every backend
 //! POST   /api/backends          {"kind": "openrgb", "host": "...", "port": 6742} or {"kind": "sim"}
@@ -36,7 +38,7 @@ use tower_http::services::ServeDir;
 
 use crate::app::App;
 use crate::backends::{BackendError, BackendStatus};
-use crate::config::{validate_parts, BackendConfig, PartConfig};
+use crate::config::{clean_name, validate_parts, BackendConfig, EffectConfig, LayoutConfig, PartConfig, PresetConfig, MAX_SAVED};
 use crate::engine::{Command, CommandError, DevicePatch, SettingsPatch, Snapshot};
 use crate::guard::{self, Guard};
 
@@ -98,6 +100,25 @@ struct FullState<'a> {
     backends: Vec<BackendStatus>,
     /// Devices split into parts, by the id of the device that is split.
     splits: BTreeMap<String, Vec<PartConfig>>,
+    presets: Vec<PresetInfo>,
+    layouts: Vec<LayoutInfo>,
+}
+
+#[derive(Serialize)]
+struct PresetInfo {
+    name: String,
+    /// The id of the effect it uses.
+    effect: String,
+    brightness: f32,
+    gamma: f32,
+}
+
+#[derive(Serialize)]
+struct LayoutInfo {
+    name: String,
+    /// How many devices it positions, and how many parts it splits devices into.
+    devices: usize,
+    parts: usize,
 }
 
 /// The JSON the UI renders from. Sent over HTTP on demand and over the WebSocket on change.
@@ -108,6 +129,18 @@ pub fn state_json(app: &App) -> String {
         settings: Settings { device_fps: app.persist.read(|c| c.device_fps) },
         backends: app.manager.statuses(),
         splits: app.persist.read(|c| c.splits.clone()),
+        presets: app.persist.read(|c| {
+            c.presets
+                .iter()
+                .map(|(name, p)| PresetInfo { name: name.clone(), effect: p.effect.id.clone(), brightness: p.brightness, gamma: p.gamma })
+                .collect()
+        }),
+        layouts: app.persist.read(|c| {
+            c.layouts
+                .iter()
+                .map(|(name, l)| LayoutInfo { name: name.clone(), devices: l.devices.len(), parts: l.splits.values().map(Vec::len).sum() })
+                .collect()
+        }),
     };
     serde_json::to_string(&full).expect("state serializes")
 }
@@ -215,6 +248,94 @@ async fn put_splits(
         }
     });
     app.manager.set_splits(&id, parts);
+    let _ = app.changes.send(());
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---- presets and layouts ---------------------------------------------------------------
+
+fn saved_name(raw: &str) -> ApiResult<String> {
+    clean_name(raw).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))
+}
+
+fn missing(kind: &str, name: &str) -> ApiError {
+    ApiError::new(StatusCode::NOT_FOUND, format!("there is no {kind} called '{name}'"))
+}
+
+fn too_many(kind: &str) -> ApiError {
+    ApiError::new(StatusCode::BAD_REQUEST, format!("at most {MAX_SAVED} {kind}s can be saved; delete one first"))
+}
+
+/// Saves the current look (effect, its settings, master brightness and gamma) under a name.
+async fn save_preset(State(app): State<Arc<App>>, Path(name): Path<String>) -> ApiResult<StatusCode> {
+    let name = saved_name(&name)?;
+    let look = app.engine.snapshot();
+    let preset = PresetConfig {
+        effect: EffectConfig { id: look.effect.id.into(), params: look.effect.values.clone() },
+        brightness: look.brightness,
+        gamma: look.gamma,
+    };
+    if app.persist.read(|c| !c.presets.contains_key(&name) && c.presets.len() >= MAX_SAVED) {
+        return Err(too_many("preset"));
+    }
+    app.persist.update(|c| {
+        c.presets.insert(name, preset);
+    });
+    let _ = app.changes.send(());
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn apply_preset(State(app): State<Arc<App>>, Path(name): Path<String>) -> ApiResult<StatusCode> {
+    let preset = app.persist.read(|c| c.presets.get(&name).cloned()).ok_or_else(|| missing("preset", &name))?;
+    app.engine.send(Command::SetEffect { id: preset.effect.id, params: preset.effect.params }).await?;
+    app.engine
+        .send(Command::SetSettings(SettingsPatch { brightness: Some(preset.brightness), gamma: Some(preset.gamma), fps: None }))
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_preset(State(app): State<Arc<App>>, Path(name): Path<String>) -> ApiResult<StatusCode> {
+    if app.persist.read(|c| !c.presets.contains_key(&name)) {
+        return Err(missing("preset", &name));
+    }
+    app.persist.update(|c| {
+        c.presets.remove(&name);
+    });
+    let _ = app.changes.send(());
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Saves where the devices sit now, and how they are split, under a name.
+async fn save_layout(State(app): State<Arc<App>>, Path(name): Path<String>) -> ApiResult<StatusCode> {
+    let name = saved_name(&name)?;
+    if app.persist.read(|c| !c.layouts.contains_key(&name) && c.layouts.len() >= MAX_SAVED) {
+        return Err(too_many("layout"));
+    }
+    app.persist.update(|c| {
+        let layout = LayoutConfig { devices: c.devices.clone(), splits: c.splits.clone() };
+        c.layouts.insert(name, layout);
+    });
+    let _ = app.changes.send(());
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn apply_layout(State(app): State<Arc<App>>, Path(name): Path<String>) -> ApiResult<StatusCode> {
+    let layout = app.persist.read(|c| c.layouts.get(&name).cloned()).ok_or_else(|| missing("layout", &name))?;
+    app.engine.send(Command::ApplyLayout(layout.devices.clone())).await?;
+    // Devices come and go as the splits change; they find their saved places in the layout.
+    app.persist.update(|c| c.splits = layout.splits.clone());
+    app.manager.replace_splits(layout.splits);
+    let _ = app.changes.send(());
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_layout(State(app): State<Arc<App>>, Path(name): Path<String>) -> ApiResult<StatusCode> {
+    if app.persist.read(|c| !c.layouts.contains_key(&name)) {
+        return Err(missing("layout", &name));
+    }
+    app.persist.update(|c| {
+        c.layouts.remove(&name);
+    });
     let _ = app.changes.send(());
     Ok(StatusCode::NO_CONTENT)
 }
@@ -340,6 +461,10 @@ pub fn router(app: Arc<App>, guard: Guard, web_dir: Option<std::path::PathBuf>) 
         .route("/api/settings", patch(patch_settings))
         .route("/api/devices/{id}", patch(patch_device))
         .route("/api/splits/{id}", put(put_splits))
+        .route("/api/presets/{name}", put(save_preset).delete(delete_preset))
+        .route("/api/presets/{name}/apply", post(apply_preset))
+        .route("/api/layouts/{name}", put(save_layout).delete(delete_layout))
+        .route("/api/layouts/{name}/apply", post(apply_layout))
         .route("/api/layout/reset", post(reset_layout))
         .route("/api/backends", get(list_backends).post(add_backend))
         .route("/api/backends/{id}", axum::routing::delete(remove_backend))

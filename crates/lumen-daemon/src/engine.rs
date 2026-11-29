@@ -66,11 +66,19 @@ pub struct SettingsPatch {
 
 #[derive(Debug, Clone)]
 pub enum Command {
-    SetEffect { id: String, params: BTreeMap<String, ParamValue> },
+    SetEffect {
+        id: String,
+        params: BTreeMap<String, ParamValue>,
+    },
     SetParams(BTreeMap<String, ParamValue>),
     SetSettings(SettingsPatch),
-    PatchDevice { id: String, patch: DevicePatch },
+    PatchDevice {
+        id: String,
+        patch: DevicePatch,
+    },
     ResetLayout,
+    /// Puts devices where a saved layout says. Devices the layout does not know are packed into free spots.
+    ApplyLayout(BTreeMap<String, DeviceConfig>),
 }
 
 struct Request {
@@ -307,6 +315,43 @@ impl Engine {
                     brightness: dev.brightness,
                 };
                 self.layouts.insert(id, cfg);
+            }
+            Command::ApplyLayout(saved) => {
+                let ok = |v: f32| v.is_finite();
+                if saved.values().any(|c| !(ok(c.x) && ok(c.y) && ok(c.scale) && ok(c.brightness))) {
+                    return Err(CommandError::Invalid("the layout holds a value that is not a number".into()));
+                }
+                self.layouts = saved;
+                let ids: Vec<String> = self.scene.devices().iter().map(|d| d.id.clone()).collect();
+                let canvas = self.scene.canvas_size();
+                // The devices the layout knows first, so the others can be packed around them.
+                let mut taken: Vec<(f32, f32, f32, f32)> = Vec::new();
+                for id in &ids {
+                    let (Some(cfg), Some(dev)) = (self.layouts.get(id), self.scene.device_mut(id)) else { continue };
+                    dev.placement = Placement { x: cfg.x, y: cfg.y, scale: cfg.scale }.clamped();
+                    dev.enabled = cfg.enabled;
+                    dev.brightness = cfg.brightness.clamp(0.0, 1.0);
+                    let grid = grid_size(&dev.leds);
+                    taken.push((dev.placement.x, dev.placement.y, grid.0 * dev.placement.scale, grid.1 * dev.placement.scale));
+                }
+                for id in &ids {
+                    if self.layouts.contains_key(id) {
+                        continue;
+                    }
+                    let Some(dev) = self.scene.device_mut(id) else { continue };
+                    let grid = grid_size(&dev.leds);
+                    let placement = auto_place(&taken, grid, canvas);
+                    taken.push((placement.x, placement.y, grid.0 * placement.scale, grid.1 * placement.scale));
+                    dev.placement = placement;
+                    let cfg = DeviceConfig {
+                        x: placement.x,
+                        y: placement.y,
+                        scale: placement.scale,
+                        enabled: dev.enabled,
+                        brightness: dev.brightness,
+                    };
+                    self.layouts.insert(id.clone(), cfg);
+                }
             }
             Command::ResetLayout => {
                 let ids: Vec<String> = self.scene.devices().iter().map(|d| d.id.clone()).collect();

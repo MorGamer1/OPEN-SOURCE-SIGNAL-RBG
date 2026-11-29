@@ -136,6 +136,13 @@ then shows up as its own device that you can place on the plot. To find out whic
 switch the other parts off with their **Lit** switch. Parts are saved in the settings file (as
 `first`, counted from 0, and `count`) and can be changed any time.
 
+### Presets and layouts
+
+In the left column, **Presets** saves the current look (the effect with all its settings, plus the
+master brightness and gamma) under a name, and **Layouts** saves where every device sits on the
+plot, which are lit, and how devices are split into parts. Click a saved name to apply it; Delete
+asks twice. Saving under a name that exists replaces it.
+
 ## Using it
 
 | Where | What you do |

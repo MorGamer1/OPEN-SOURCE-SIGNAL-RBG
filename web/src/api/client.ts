@@ -52,6 +52,14 @@ export const api = {
   /** Splits a device into parts. An empty list shows it as one device again. */
   putSplits: (deviceId: string, parts: PartConfig[]) => send('PUT', `/api/splits/${encodeURIComponent(deviceId)}`, { parts }),
   resetLayout: () => send('POST', '/api/layout/reset'),
+  /** Saves the current look under a name (replacing one with that name). */
+  savePreset: (name: string) => send('PUT', `/api/presets/${encodeURIComponent(name)}`),
+  applyPreset: (name: string) => send('POST', `/api/presets/${encodeURIComponent(name)}/apply`),
+  deletePreset: (name: string) => send('DELETE', `/api/presets/${encodeURIComponent(name)}`),
+  /** Saves where the devices sit now, and how they are split. */
+  saveLayout: (name: string) => send('PUT', `/api/layouts/${encodeURIComponent(name)}`),
+  applyLayout: (name: string) => send('POST', `/api/layouts/${encodeURIComponent(name)}/apply`),
+  deleteLayout: (name: string) => send('DELETE', `/api/layouts/${encodeURIComponent(name)}`),
   addBackend: (backend: NewBackend) => send('POST', '/api/backends', backend),
   removeBackend: (id: string) => send('DELETE', `/api/backends/${encodeURIComponent(id)}`),
 };

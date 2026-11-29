@@ -103,6 +103,42 @@ pub struct PartConfig {
 
 pub const MAX_PARTS: usize = 64;
 
+/// How many presets, and how many layouts, can be saved.
+pub const MAX_SAVED: usize = 100;
+
+/// A saved look: the effect with its settings, and the master brightness and gamma.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PresetConfig {
+    pub effect: EffectConfig,
+    pub brightness: f32,
+    pub gamma: f32,
+}
+
+impl Default for PresetConfig {
+    fn default() -> Self {
+        Self { effect: EffectConfig::default(), brightness: 1.0, gamma: 1.0 }
+    }
+}
+
+/// A saved arrangement: where every device sits on the canvas (and whether it is lit and how
+/// bright), and how devices are split into parts.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LayoutConfig {
+    pub devices: BTreeMap<String, DeviceConfig>,
+    pub splits: BTreeMap<String, Vec<PartConfig>>,
+}
+
+/// Tidies the name of a preset or layout: trimmed, 1 to 40 characters, no control characters.
+pub fn clean_name(raw: &str) -> Result<String, String> {
+    let name = raw.trim();
+    if name.is_empty() || name.chars().count() > 40 || name.chars().any(char::is_control) {
+        return Err("a name needs 1 to 40 characters".into());
+    }
+    Ok(name.to_string())
+}
+
 /// Checks a list of parts against a device with `leds` LEDs and returns it tidied (names
 /// trimmed). All or nothing: the first problem is reported in plain words.
 pub fn validate_parts(parts: &[PartConfig], leds: usize) -> Result<Vec<PartConfig>, String> {
@@ -155,6 +191,10 @@ pub struct Config {
     pub devices: BTreeMap<String, DeviceConfig>,
     /// Devices split into parts, by the id of the device that is split.
     pub splits: BTreeMap<String, Vec<PartConfig>>,
+    /// Saved looks, by name.
+    pub presets: BTreeMap<String, PresetConfig>,
+    /// Saved arrangements of the devices, by name.
+    pub layouts: BTreeMap<String, LayoutConfig>,
 }
 
 impl Default for Config {
@@ -170,6 +210,8 @@ impl Default for Config {
             effect: EffectConfig::default(),
             devices: BTreeMap::new(),
             splits: BTreeMap::new(),
+            presets: BTreeMap::new(),
+            layouts: BTreeMap::new(),
         }
     }
 }
@@ -314,5 +356,33 @@ mod tests {
         // A hand-written file may leave the shape out.
         let c: Config = serde_json::from_str(r#"{"splits":{"a":[{"name":"X","first":0,"count":3}]}}"#).unwrap();
         assert_eq!(c.splits["a"][0].shape, PartShape::Strip);
+    }
+
+    #[test]
+    fn names_are_trimmed_and_limited() {
+        assert_eq!(clean_name("  Night mode ").unwrap(), "Night mode");
+        assert_eq!(clean_name("Noite \u{2605}").unwrap(), "Noite \u{2605}");
+        assert!(clean_name("   ").is_err());
+        assert!(clean_name(&"x".repeat(41)).is_err());
+        assert!(clean_name("two\nlines").is_err());
+        assert!(clean_name(&"x".repeat(40)).is_ok());
+    }
+
+    #[test]
+    fn presets_and_layouts_round_trip_and_default_when_missing() {
+        let dir = std::env::temp_dir().join(format!("openlumen-saved-{}", std::process::id()));
+        let path = dir.join("config.json");
+        let mut cfg = Config::default();
+        cfg.presets.insert("Calm".into(), PresetConfig { brightness: 0.4, gamma: 1.5, ..PresetConfig::default() });
+        let mut layout = LayoutConfig::default();
+        layout.devices.insert("a:b".into(), DeviceConfig { x: 9.0, y: 8.0, scale: 7.0, enabled: false, brightness: 0.5 });
+        cfg.layouts.insert("Desk".into(), layout);
+        cfg.save(&path).unwrap();
+        let back = Config::load(&path).unwrap();
+        assert_eq!(back.presets["Calm"].brightness, 0.4);
+        assert_eq!(back.layouts["Desk"].devices["a:b"].scale, 7.0);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let old: Config = serde_json::from_str("{}").unwrap();
+        assert!(old.presets.is_empty() && old.layouts.is_empty(), "a settings file from before presets still loads");
     }
 }
