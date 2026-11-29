@@ -63,7 +63,7 @@ impl Daemon {
         let (changes, _) = broadcast::channel(64);
         let (preview, _) = broadcast::channel(4);
         let engine = engine::start(hub.clone(), persist.clone(), changes.clone(), preview.clone()).context("starting the render thread")?;
-        let manager = Arc::new(Manager::new(hub, changes.clone(), cfg.device_fps));
+        let manager = Arc::new(Manager::new(hub, changes.clone(), cfg.device_fps, cfg.splits.clone()));
         for backend in cfg.backends.iter().cloned() {
             let id = backend.id().to_string();
             if let Err(e) = manager.start(backend) {

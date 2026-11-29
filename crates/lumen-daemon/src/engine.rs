@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, oneshot, watch};
 
 use crate::config::{DeviceConfig, EffectConfig};
-use crate::hub::{DeviceInfo, Hub};
+use crate::hub::{ControllerRef, DeviceInfo, Hub};
 use crate::persist::Persist;
 use crate::preview;
 
@@ -100,6 +100,8 @@ pub struct DeviceState {
     pub vendor: String,
     pub kind: String,
     pub backend: String,
+    /// The device this one belongs to, when it can be split into parts.
+    pub controller: Option<ControllerRef>,
     pub leds: Vec<LedPoint>,
     pub grid: GridSize,
     pub placement: Placement,
@@ -423,6 +425,7 @@ impl Engine {
                     vendor: info.vendor.clone(),
                     kind: info.kind.clone(),
                     backend: info.backend.clone(),
+                    controller: info.controller.clone(),
                     leds: d.leds.clone(),
                     grid: GridSize { w, h },
                     placement: d.placement,
@@ -619,6 +622,7 @@ mod tests {
             kind: "ledstrip".into(),
             backend: "test".into(),
             leds: (0..n).map(|i| LedPoint { x: i as f32, y: 0.0 }).collect(),
+            controller: None,
         }
     }
 

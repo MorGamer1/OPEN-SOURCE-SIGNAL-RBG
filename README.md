@@ -118,6 +118,22 @@ is RAM, and none is on I2C/SMBus" when this is what is happening.
 its [resize guide](https://openrgb.org/resize.html). OpenLumen skips a device until it has LEDs,
 and the probe says which zones can be resized.
 
+### Fans, coolers and strips on one lighting header
+
+A lighting header on a motherboard drives a whole chain as one long list of LEDs. In the UI,
+select the device and use **Parts** (right side, under the device settings) to split it: one line
+per fan or strip, written as `name, first LED, how many LEDs, ring or strip`, for example
+
+```
+Fan 1, 0, 16, ring
+Fan 2, 16, 16, ring
+Strip, 32, 30, strip
+```
+
+Each part then shows up as its own device that you can place on the plot. LEDs are counted from 0
+in the order the device lists them. To find out which part is which, switch the other parts off
+with their **Lit** switch. Parts are saved in the settings file and can be changed any time.
+
 ## Using it
 
 | Where | What you do |

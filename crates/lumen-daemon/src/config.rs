@@ -76,6 +76,68 @@ impl Default for DeviceConfig {
     }
 }
 
+/// How the LEDs of a part are drawn on the canvas.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PartShape {
+    /// In a row, in the order the device lists them.
+    #[default]
+    Strip,
+    /// On a circle, as the LEDs of a fan or a pump ring.
+    Ring,
+}
+
+/// A named run of LEDs inside one device. An addressable lighting header drives a whole chain
+/// (fans, a cooler, a strip) as one long list of LEDs; parts split that list into the physical
+/// things so each can be placed on the canvas on its own.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PartConfig {
+    pub name: String,
+    /// The first LED of the part, counted from 0 in the order the device lists its LEDs.
+    pub first: u32,
+    pub count: u32,
+    #[serde(default)]
+    pub shape: PartShape,
+}
+
+pub const MAX_PARTS: usize = 64;
+
+/// Checks a list of parts against a device with `leds` LEDs and returns it tidied (names
+/// trimmed). All or nothing: the first problem is reported in plain words.
+pub fn validate_parts(parts: &[PartConfig], leds: usize) -> Result<Vec<PartConfig>, String> {
+    if parts.len() > MAX_PARTS {
+        return Err(format!("a device can have at most {MAX_PARTS} parts"));
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(parts.len());
+    for p in parts {
+        let name = p.name.trim();
+        if name.is_empty() || name.chars().count() > 40 || name.chars().any(char::is_control) {
+            return Err("every part needs a name of 1 to 40 characters".into());
+        }
+        if p.count == 0 {
+            return Err(format!("part \"{name}\" needs at least 1 LED"));
+        }
+        let end = u64::from(p.first) + u64::from(p.count);
+        if end > leds as u64 {
+            return Err(format!("part \"{name}\" covers LEDs {}..{} but the device has only {leds}", p.first, end - 1));
+        }
+        if !seen.insert(crate::backends::layout::slug(name)) {
+            return Err(format!("two parts are called \"{name}\" (or names that differ only in punctuation); give each its own name"));
+        }
+        out.push(PartConfig { name: name.to_string(), first: p.first, count: p.count, shape: p.shape });
+    }
+    let mut spans: Vec<&PartConfig> = out.iter().collect();
+    spans.sort_by_key(|p| p.first);
+    for pair in spans.windows(2) {
+        if u64::from(pair[0].first) + u64::from(pair[0].count) > u64::from(pair[1].first) {
+            return Err(format!("parts \"{}\" and \"{}\" share LEDs; each LED can belong to one part only", pair[0].name, pair[1].name));
+        }
+    }
+    Ok(out)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -91,6 +153,8 @@ pub struct Config {
     pub backends: Vec<BackendConfig>,
     pub effect: EffectConfig,
     pub devices: BTreeMap<String, DeviceConfig>,
+    /// Devices split into parts, by the id of the device that is split.
+    pub splits: BTreeMap<String, Vec<PartConfig>>,
 }
 
 impl Default for Config {
@@ -105,6 +169,7 @@ impl Default for Config {
             backends: vec![BackendConfig::Openrgb { id: "openrgb".into(), host: default_host(), port: default_port() }],
             effect: EffectConfig::default(),
             devices: BTreeMap::new(),
+            splits: BTreeMap::new(),
         }
     }
 }
@@ -210,5 +275,44 @@ mod tests {
         std::fs::write(&bad, "{ not json").unwrap();
         assert!(Config::load(&bad).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn part(name: &str, first: u32, count: u32) -> PartConfig {
+        PartConfig { name: name.into(), first, count, shape: PartShape::Strip }
+    }
+
+    #[test]
+    fn parts_are_validated_against_the_device() {
+        let ok = validate_parts(&[part("  Fan 1 ", 0, 16), part("Fan 2", 16, 16), part("Strip", 40, 20)], 60).unwrap();
+        assert_eq!(ok[0].name, "Fan 1", "names are trimmed");
+        assert!(validate_parts(&[], 60).unwrap().is_empty(), "no parts means the whole device");
+
+        let err = |parts: &[PartConfig]| validate_parts(parts, 60).unwrap_err();
+        assert!(err(&[part("", 0, 4)]).contains("needs a name"));
+        assert!(err(&[part("A", 0, 0)]).contains("at least 1 LED"));
+        assert!(err(&[part("A", 50, 11)]).contains("covers LEDs 50..60 but the device has only 60"));
+        assert!(err(&[part("Fan 1", 0, 4), part("fan-1", 4, 4)]).contains("two parts are called"));
+        assert!(err(&[part("A", 0, 10), part("B", 9, 5)]).contains("share LEDs"));
+        let many: Vec<PartConfig> = (0..65).map(|i| part(&format!("p{i}"), i, 1)).collect();
+        assert!(validate_parts(&many, 100).unwrap_err().contains("at most 64"));
+    }
+
+    #[test]
+    fn splits_round_trip_through_the_settings_file() {
+        let dir = std::env::temp_dir().join(format!("openlumen-splits-{}", std::process::id()));
+        let path = dir.join("config.json");
+        let mut cfg = Config::default();
+        cfg.splits.insert(
+            "openrgb:board".into(),
+            vec![PartConfig { name: "Fan".into(), first: 0, count: 16, shape: PartShape::Ring }, part("Strip", 16, 30)],
+        );
+        cfg.save(&path).unwrap();
+        let back = Config::load(&path).unwrap();
+        assert_eq!(back.splits["openrgb:board"], cfg.splits["openrgb:board"]);
+        assert_eq!(back.splits["openrgb:board"][0].shape, PartShape::Ring);
+        std::fs::remove_dir_all(&dir).unwrap();
+        // A hand-written file may leave the shape out.
+        let c: Config = serde_json::from_str(r#"{"splits":{"a":[{"name":"X","first":0,"count":3}]}}"#).unwrap();
+        assert_eq!(c.splits["a"][0].shape, PartShape::Strip);
     }
 }

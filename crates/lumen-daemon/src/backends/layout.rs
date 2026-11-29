@@ -68,6 +68,14 @@ pub fn line(n: usize) -> Vec<LedPoint> {
     (0..n).map(|i| LedPoint { x: i as f32, y: 0.0 }).collect()
 }
 
+/// The LEDs of a part: a row, or a circle for a fan or a pump ring (a circle needs 3 or more).
+pub fn part_layout(shape: crate::config::PartShape, count: usize) -> Vec<LedPoint> {
+    match shape {
+        crate::config::PartShape::Ring if count >= 3 => ring(count).0,
+        _ => line(count),
+    }
+}
+
 /// `w` x `h` LEDs, row by row.
 pub fn grid(w: usize, h: usize) -> Vec<LedPoint> {
     (0..w * h).map(|i| LedPoint { x: (i % w) as f32, y: (i / w) as f32 }).collect()

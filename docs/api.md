@@ -19,6 +19,7 @@ The web UI uses nothing but this API, so anything the UI can do, a script can do
 | `PATCH /api/effect/params` | Change the current effect's parameters |
 | `PATCH /api/settings` | Master brightness, gamma, frame rates |
 | `PATCH /api/devices/{id}` | Move, resize, switch on/off, dim one device |
+| `PUT /api/splits/{id}` | Split a device into parts (fans, strips), or put it back together |
 | `POST /api/layout/reset` | Pack all devices onto the canvas again |
 | `GET /api/backends` | Connection status |
 | `POST /api/backends` | Add a connection |
@@ -60,9 +61,11 @@ percent-encode it (`%3A`).
       "grid": { "w": 18, "h": 6 },
       "placement": { "x": 96, "y": 64, "scale": 5 },
       "enabled": true,
-      "brightness": 1.0
+      "brightness": 1.0,
+      "controller": { "id": "openrgb:corsair-k70", "name": "Corsair K70", "leds": 108 }
     }
   ],
+  "splits": {},
   "settings": { "device_fps": 30 },
   "backends": [
     { "id": "openrgb", "kind": "openrgb", "state": "connected", "message": "", "devices": 3, "address": "127.0.0.1:6742" }
@@ -83,6 +86,8 @@ percent-encode it (`%3A`).
 | `devices[].grid` | Size of that grid in cells. |
 | `devices[].placement` | Where the device sits on the canvas: top-left corner `x`, `y` in canvas pixels, and `scale`, canvas pixels per grid cell. |
 | `devices[].kind` | `keyboard`, `mouse`, `cooler`, `ledstrip`, `motherboard`, `gpu`, `dram`, ... |
+| `devices[].controller` | The whole device this one belongs to (its `id`, `name` and total `leds`). For an unsplit device it is the device itself; for a part it is the device that was split. `null` for virtual devices, which cannot be split. |
+| `splits` | Devices that are split into parts, keyed by the id of the device that is split. Each value is the list of parts as it was sent. |
 | `settings.device_fps` | Most updates per second any one device receives, 1 to 120. |
 | `backends[].state` | `connecting`, `connected` or `error`. `message` explains an error. `address` is `null` for virtual devices. |
 
@@ -134,6 +139,34 @@ master brightness. A device that is switched off (`"enabled": false`) is sent bl
 its lights go dark, and nothing after that; it also drops out of the live preview. The
 placement, brightness and on/off state of a device are remembered by its id, even while it is
 unplugged.
+
+### Splitting a device into parts
+
+An addressable lighting header drives a whole chain (fans, a cooler, a strip) as one long list of
+LEDs. Splitting it into parts gives each physical thing its own run of LEDs, and its own place on
+the canvas.
+
+```sh
+curl -X PUT localhost:7878/api/splits/openrgb:msi-mystic-light -H 'content-type: application/json' \
+     -d '{"parts": [
+           {"name": "Fan 1", "first": 0,  "count": 16, "shape": "ring"},
+           {"name": "Strip", "first": 16, "count": 30, "shape": "strip"}]}'
+```
+
+`{id}` is the `controller.id` of a device. `first` counts from 0 in the order the device lists
+its LEDs; `shape` is `strip` (a row, the default) or `ring` (a circle). Each part becomes a device
+of its own, with the id `<device id>~<name as a slug>` (for example
+`openrgb:msi-mystic-light~fan-1`) and the name `<device name> / <part name>`. Its placement,
+brightness and on/off state are kept by that id like any other device's. LEDs that no part covers
+stay dark. Switching one part off with `PATCH /api/devices/{id}` darkens only its LEDs, which is
+the way to find out which part is which.
+
+The list is checked as a whole and refused with `400` and a reason if a part has no name or no
+LED, runs past the last LED, shares LEDs with another, or has the same name as another (up to 64
+parts). `404` if there is no such device. An empty list puts the device back together. The parts
+are saved in the settings file (`splits`) and applied again whenever the device appears; saved
+parts that no longer fit the device (say its LED count changed) are ignored, and the device is
+shown whole.
 
 `POST /api/layout/reset` places every device on the canvas again. Each gets a default size
 (at most about 90 canvas pixels across, smaller if it would not fit) and the first free

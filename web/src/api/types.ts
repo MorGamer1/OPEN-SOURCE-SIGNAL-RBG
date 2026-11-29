@@ -41,12 +41,33 @@ export interface Placement {
   scale: number;
 }
 
+export type PartShape = 'strip' | 'ring';
+
+/** A named run of LEDs inside one device, placed on the canvas on its own. */
+export interface PartConfig {
+  name: string;
+  /** First LED of the part, counted from 0 in the order the device lists its LEDs. */
+  first: number;
+  count: number;
+  shape: PartShape;
+}
+
+/** The whole device a part (or an unsplit device) belongs to. */
+export interface ControllerRef {
+  id: string;
+  name: string;
+  /** LEDs in the whole device. */
+  leds: number;
+}
+
 export interface Device {
   id: string;
   name: string;
   vendor: string;
   kind: string;
   backend: string;
+  /** Set when the device can be split into parts; virtual devices have none. */
+  controller?: ControllerRef | null;
   leds: LedPoint[];
   grid: { w: number; h: number };
   placement: Placement;
@@ -75,6 +96,8 @@ export interface DaemonState {
   devices: Device[];
   settings: { device_fps: number };
   backends: Backend[];
+  /** Devices split into parts, by the id of the device that is split. */
+  splits: Record<string, PartConfig[]>;
 }
 
 export interface DevicePatch {

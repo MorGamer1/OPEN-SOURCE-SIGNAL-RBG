@@ -1,4 +1,4 @@
-import type { DaemonState, DevicePatch, EffectInfo, NewBackend, ParamValue, SettingsPatch } from './types';
+import type { DaemonState, DevicePatch, EffectInfo, NewBackend, ParamValue, PartConfig, SettingsPatch } from './types';
 
 /** A request the daemon refused. `message` is the daemon's own explanation. */
 export class ApiError extends Error {
@@ -49,6 +49,8 @@ export const api = {
   setParams: (params: Record<string, ParamValue>) => send('PATCH', '/api/effect/params', params),
   setSettings: (patch: SettingsPatch) => send('PATCH', '/api/settings', patch),
   patchDevice: (id: string, patch: DevicePatch) => send('PATCH', `/api/devices/${encodeURIComponent(id)}`, patch),
+  /** Splits a device into parts. An empty list shows it as one device again. */
+  putSplits: (deviceId: string, parts: PartConfig[]) => send('PUT', `/api/splits/${encodeURIComponent(deviceId)}`, { parts }),
   resetLayout: () => send('POST', '/api/layout/reset'),
   addBackend: (backend: NewBackend) => send('POST', '/api/backends', backend),
   removeBackend: (id: string) => send('DELETE', `/api/backends/${encodeURIComponent(id)}`),

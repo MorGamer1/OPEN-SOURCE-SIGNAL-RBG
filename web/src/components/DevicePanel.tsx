@@ -1,19 +1,30 @@
 import { useState } from 'react';
 import { api } from '../api/client';
-import type { Device, Placement } from '../api/types';
+import type { DaemonState, Device, Placement } from '../api/types';
 import { fixed, kindLabel, plural } from '../lib/format';
 import { COORD_LIMIT, clampPlacement, scaleToSlider, sliderToScale } from '../lib/geometry';
 import { describeError, useToast } from '../state/toasts';
 import { useHeldValue } from '../state/useHeldValue';
 import type { LayoutEditing } from '../state/useLayoutEditing';
 import { useThrottled } from '../state/useThrottled';
+import { PartsEditor } from './PartsEditor';
 import { Fader, Field, PanelTitle, Switch } from './ui';
 
-export function DevicePanel({ device, placement, editing }: { device: Device | null; placement: Placement | null; editing: LayoutEditing }) {
+export function DevicePanel({
+  device,
+  placement,
+  editing,
+  splits,
+}: {
+  device: Device | null;
+  placement: Placement | null;
+  editing: LayoutEditing;
+  splits: DaemonState['splits'];
+}) {
   return (
     <section aria-labelledby="device-title" className="pb-6">
       {device && placement ? (
-        <Selected device={device} placement={placement} editing={editing} />
+        <Selected device={device} placement={placement} editing={editing} splits={splits} />
       ) : (
         <>
           <PanelTitle id="device-title">Device</PanelTitle>
@@ -24,7 +35,7 @@ export function DevicePanel({ device, placement, editing }: { device: Device | n
   );
 }
 
-function Selected({ device, placement, editing }: { device: Device; placement: Placement; editing: LayoutEditing }) {
+function Selected({ device, placement, editing, splits }: { device: Device; placement: Placement; editing: LayoutEditing; splits: DaemonState['splits'] }) {
   const toast = useToast();
   const fail = (e: unknown) => toast(describeError(e));
 
@@ -89,6 +100,8 @@ function Selected({ device, placement, editing }: { device: Device; placement: P
             sendBrightness.call(v / 100);
           }}
         />
+
+        {device.controller && <PartsEditor key={device.controller.id} controller={device.controller} parts={splits[device.controller.id]} />}
       </div>
     </>
   );

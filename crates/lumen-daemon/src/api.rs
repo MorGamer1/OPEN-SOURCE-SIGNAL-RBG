@@ -7,6 +7,7 @@
 //! PATCH  /api/effect/params     {"speed": 5, "color": "#ff0000"}    change parameters
 //! PATCH  /api/settings          {"brightness", "gamma", "fps", "device_fps"}
 //! PATCH  /api/devices/{id}      {"x", "y", "scale", "enabled", "brightness"}
+//! PUT    /api/splits/{id}       {"parts": [{"name", "first", "count", "shape"}]}
 //! POST   /api/layout/reset      pack all devices onto the canvas again
 //! GET    /api/backends          connection status of every backend
 //! POST   /api/backends          {"kind": "openrgb", "host": "...", "port": 6742} or {"kind": "sim"}
@@ -35,7 +36,7 @@ use tower_http::services::ServeDir;
 
 use crate::app::App;
 use crate::backends::{BackendError, BackendStatus};
-use crate::config::BackendConfig;
+use crate::config::{validate_parts, BackendConfig, PartConfig};
 use crate::engine::{Command, CommandError, DevicePatch, SettingsPatch, Snapshot};
 use crate::guard::{self, Guard};
 
@@ -95,6 +96,8 @@ struct FullState<'a> {
     snapshot: &'a Snapshot,
     settings: Settings,
     backends: Vec<BackendStatus>,
+    /// Devices split into parts, by the id of the device that is split.
+    splits: BTreeMap<String, Vec<PartConfig>>,
 }
 
 /// The JSON the UI renders from. Sent over HTTP on demand and over the WebSocket on change.
@@ -104,6 +107,7 @@ pub fn state_json(app: &App) -> String {
         snapshot: &snapshot,
         settings: Settings { device_fps: app.persist.read(|c| c.device_fps) },
         backends: app.manager.statuses(),
+        splits: app.persist.read(|c| c.splits.clone()),
     };
     serde_json::to_string(&full).expect("state serializes")
 }
@@ -182,6 +186,36 @@ async fn patch_device(
     req: Result<Json<DevicePatch>, JsonRejection>,
 ) -> ApiResult<StatusCode> {
     app.engine.send(Command::PatchDevice { id, patch: body(req)? }).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SplitsBody {
+    parts: Vec<PartConfig>,
+}
+
+/// Splits a device into parts, or (with an empty list) shows it as a whole again.
+async fn put_splits(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    req: Result<Json<SplitsBody>, JsonRejection>,
+) -> ApiResult<StatusCode> {
+    let wanted = body(req)?.parts;
+    let device = app
+        .manager
+        .controller(&id)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("there is no device '{id}' that can be split")))?;
+    let parts = validate_parts(&wanted, device.leds).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
+    app.persist.update(|c| {
+        if parts.is_empty() {
+            c.splits.remove(&id);
+        } else {
+            c.splits.insert(id.clone(), parts.clone());
+        }
+    });
+    app.manager.set_splits(&id, parts);
+    let _ = app.changes.send(());
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -305,6 +339,7 @@ pub fn router(app: Arc<App>, guard: Guard, web_dir: Option<std::path::PathBuf>) 
         .route("/api/effect/params", patch(set_params))
         .route("/api/settings", patch(patch_settings))
         .route("/api/devices/{id}", patch(patch_device))
+        .route("/api/splits/{id}", put(put_splits))
         .route("/api/layout/reset", post(reset_layout))
         .route("/api/backends", get(list_backends).post(add_backend))
         .route("/api/backends/{id}", axum::routing::delete(remove_backend))

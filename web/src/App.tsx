@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api/client';
 import type { DaemonState } from './api/types';
 import { ConnectionDialog, type ConnectionKind } from './components/ConnectionDialog';
@@ -24,8 +24,19 @@ export default function App() {
   const [dialog, setDialog] = useState<ConnectionKind | null>(null);
   const editing = useLayoutEditing(state?.devices ?? NO_DEVICES);
 
+  // Remember which physical device the selection belongs to: when it is split into parts (or put
+  // back together) its id changes, and the panel should stay on it instead of going blank.
+  const selectedController = useRef<string | null>(null);
   useEffect(() => {
-    if (selectedId && state && !state.devices.some((d) => d.id === selectedId)) setSelectedId(null);
+    const current = state?.devices.find((d) => d.id === selectedId);
+    if (current) selectedController.current = current.controller?.id ?? null;
+  }, [state, selectedId]);
+
+  useEffect(() => {
+    if (selectedId && state && !state.devices.some((d) => d.id === selectedId)) {
+      const sameDevice = selectedController.current ? state.devices.find((d) => d.controller?.id === selectedController.current) : undefined;
+      setSelectedId(sameDevice?.id ?? null);
+    }
   }, [state, selectedId]);
 
   const devices = state?.devices ?? NO_DEVICES;
@@ -95,7 +106,7 @@ export default function App() {
             <EffectPanel effect={state.effect} />
           </div>
           <div className={`order-2 border-t border-hairline bg-panel md:order-none md:border-t-0 md:bg-transparent ${selected ? '' : 'max-md:hidden'}`}>
-            <DevicePanel device={selected} placement={selected ? placementOf(selected) : null} editing={editing} />
+            <DevicePanel device={selected} placement={selected ? placementOf(selected) : null} editing={editing} splits={state.splits ?? {}} />
           </div>
         </div>
       </main>

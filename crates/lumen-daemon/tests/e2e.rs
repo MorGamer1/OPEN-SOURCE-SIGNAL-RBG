@@ -622,3 +622,130 @@ async fn the_probe_command_prints_a_report_saves_a_file_and_sets_the_exit_code()
     assert_eq!(saved["connected"], false);
     let _ = std::fs::remove_file(&out);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Splitting a device into parts
+// ---------------------------------------------------------------------------------------------
+
+/// Reads UPDATELEDS packets for `dev` until one has exactly these colours.
+async fn expect_colours(mock: &mut MockServer, dev: u32, want: Vec<[u8; 3]>) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let Some(p) = mock.try_next_packet(UPDATELEDS, left).await else {
+            panic!("no UPDATELEDS for device {dev} with colours {want:?}");
+        };
+        if p.dev == dev && colors_of(&p) == want {
+            return;
+        }
+    }
+}
+
+fn parts_body() -> Value {
+    json!({"parts": [
+        {"name": "Keys", "first": 0, "count": 5, "shape": "strip"},
+        {"name": "Rest", "first": 5, "count": 5, "shape": "ring"},
+    ]})
+}
+
+#[tokio::test]
+async fn a_device_can_be_split_into_parts_that_feed_one_frame() {
+    let mut r = rig(vec![TestController::keyboard(), TestController::strip()]).await;
+    r.wait_state("connected", connected(2)).await;
+    r.solid("#102030").await;
+    expect_frame(&mut r.mock, 0, [0x10, 0x20, 0x30], 10).await;
+
+    // Split the 10-LED keyboard into two parts of 5.
+    let (status, body) = r.call(Method::PUT, "/api/splits/rig:test-keyboard", Some(parts_body())).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let state = r
+        .wait_state("the keyboard became two parts", |s| {
+            device(s, "rig:test-keyboard~keys").is_some() && device(s, "rig:test-keyboard").is_none()
+        })
+        .await;
+    assert_eq!(state["devices"].as_array().unwrap().len(), 3, "two parts and the strip");
+    let keys = device(&state, "rig:test-keyboard~keys").unwrap();
+    let rest = device(&state, "rig:test-keyboard~rest").unwrap();
+    assert_eq!((keys["leds"].as_array().unwrap().len(), rest["leds"].as_array().unwrap().len()), (5, 5));
+    assert_eq!(keys["name"], "Test Keyboard / Keys");
+    assert_eq!(keys["controller"], json!({"id": "rig:test-keyboard", "name": "Test Keyboard", "leds": 10}));
+    assert_eq!(keys["leds"][4], json!({"x": 4.0, "y": 0.0}), "a strip part is a row");
+    assert_ne!(rest["leds"][1]["y"], json!(0.0), "a ring part is a circle");
+    assert_eq!(state["splits"]["rig:test-keyboard"].as_array().unwrap().len(), 2, "the state tells the UI what is split");
+    assert_eq!(r.daemon.app.persist.read(|c| c.splits.len()), 1, "and it is saved");
+
+    // The controller still gets one whole frame, made of both parts.
+    expect_frame(&mut r.mock, 0, [0x10, 0x20, 0x30], 10).await;
+
+    // Switching one part off darkens only its LEDs: that is how you find which part is which.
+    let (status, body) = r.call(Method::PATCH, "/api/devices/rig:test-keyboard~rest", Some(json!({"enabled": false}))).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let mut want = vec![[0x10, 0x20, 0x30]; 5];
+    want.extend(vec![[0, 0, 0]; 5]);
+    expect_colours(&mut r.mock, 0, want).await;
+
+    // An empty list puts the device back together.
+    let (status, body) = r.call(Method::PUT, "/api/splits/rig:test-keyboard", Some(json!({"parts": []}))).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let state = r
+        .wait_state("the keyboard is whole again", |s| {
+            device(s, "rig:test-keyboard").is_some() && device(s, "rig:test-keyboard~keys").is_none()
+        })
+        .await;
+    assert_eq!(state["devices"].as_array().unwrap().len(), 2);
+    assert!(state["splits"].as_object().unwrap().is_empty());
+    assert_eq!(r.daemon.app.persist.read(|c| c.splits.len()), 0);
+
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn bad_splits_are_refused_with_a_reason_and_change_nothing() {
+    let r = rig(vec![TestController::keyboard()]).await;
+    r.wait_state("connected", connected(1)).await;
+
+    let overlap = json!({"parts": [{"name": "A", "first": 0, "count": 6}, {"name": "B", "first": 5, "count": 3}]});
+    let (status, body) = r.call(Method::PUT, "/api/splits/rig:test-keyboard", Some(overlap)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("share LEDs"), "{body}");
+
+    let too_far = json!({"parts": [{"name": "A", "first": 8, "count": 5}]});
+    let (status, body) = r.call(Method::PUT, "/api/splits/rig:test-keyboard", Some(too_far)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("the device has only 10"), "{body}");
+
+    let (status, body) = r.call(Method::PUT, "/api/splits/rig:nothing", Some(parts_body())).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+    let (status, _) = r.call(Method::PUT, "/api/splits/rig:test-keyboard", Some(json!({"parts": [], "extra": 1}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "unknown fields are rejected");
+
+    // Nothing changed.
+    let state = r.state();
+    assert!(device(&state, "rig:test-keyboard").is_some());
+    assert_eq!(r.daemon.app.persist.read(|c| c.splits.len()), 0);
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn saved_parts_are_applied_when_the_device_appears_and_bad_ones_are_ignored() {
+    use lumen_daemon::config::{PartConfig, PartShape};
+    let part = |name: &str, first: u32, count: u32| PartConfig { name: name.into(), first, count, shape: PartShape::Strip };
+
+    let r = rig_with(vec![TestController::strip()], |cfg| {
+        cfg.splits.insert("rig:test-strip".into(), vec![part("A", 0, 1), part("B", 1, 2)]);
+    })
+    .await;
+    let state = r.wait_state("two parts", connected(2)).await;
+    assert!(device(&state, "rig:test-strip~a").is_some() && device(&state, "rig:test-strip~b").is_some());
+    r.daemon.shutdown().await;
+
+    // Saved parts that no longer fit the device (here: 9 LEDs on a 3-LED strip) are ignored, not fatal.
+    let r = rig_with(vec![TestController::strip()], |cfg| {
+        cfg.splits.insert("rig:test-strip".into(), vec![part("Too big", 0, 9)]);
+    })
+    .await;
+    let state = r.wait_state("the whole strip", connected(1)).await;
+    assert!(device(&state, "rig:test-strip").is_some());
+    r.daemon.shutdown().await;
+}

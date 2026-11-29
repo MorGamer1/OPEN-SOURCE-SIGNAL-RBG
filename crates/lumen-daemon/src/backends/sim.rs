@@ -17,6 +17,7 @@ fn info(backend: &str, slug: &str, name: &str, kind: &str, leds: Vec<LedPoint>) 
         kind: kind.into(),
         backend: backend.into(),
         leds,
+        controller: None,
     }
 }
 

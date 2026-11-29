@@ -11,6 +11,16 @@ use lumen_core::{LedPoint, Rgb};
 use serde::Serialize;
 use tokio::sync::{broadcast, watch, Notify};
 
+/// The physical device a hub device belongs to. A device is either a whole controller or one
+/// part of a controller that was split (see `config::PartConfig`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ControllerRef {
+    pub id: String,
+    pub name: String,
+    /// How many LEDs the whole controller has.
+    pub leds: usize,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct DeviceInfo {
     pub id: String,
@@ -19,6 +29,8 @@ pub struct DeviceInfo {
     pub kind: String,
     pub backend: String,
     pub leds: Vec<LedPoint>,
+    /// Set for devices that can be split into parts; `None` for virtual devices.
+    pub controller: Option<ControllerRef>,
 }
 
 struct Entry {
@@ -139,6 +151,7 @@ mod tests {
             kind: "test".into(),
             backend: backend.into(),
             leds: (0..n).map(|i| LedPoint { x: i as f32, y: 0.0 }).collect(),
+            controller: None,
         }
     }
 

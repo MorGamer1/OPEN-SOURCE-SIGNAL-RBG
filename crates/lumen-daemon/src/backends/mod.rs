@@ -15,8 +15,12 @@ use serde::Serialize;
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 
-use crate::config::BackendConfig;
-use crate::hub::Hub;
+use crate::config::{BackendConfig, PartConfig};
+use crate::hub::{ControllerRef, Hub};
+
+/// Devices split into parts, by the id of the device that is split. Shared with the backends,
+/// which pick up changes while they run.
+pub type Splits = Arc<BTreeMap<String, Vec<PartConfig>>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -110,14 +114,16 @@ pub struct Manager {
     hub: Arc<Hub>,
     changes: broadcast::Sender<()>,
     device_fps: watch::Sender<u32>,
+    splits: watch::Sender<Splits>,
     status: StatusMap,
     running: Mutex<BTreeMap<String, Running>>,
 }
 
 impl Manager {
-    pub fn new(hub: Arc<Hub>, changes: broadcast::Sender<()>, device_fps: u32) -> Self {
+    pub fn new(hub: Arc<Hub>, changes: broadcast::Sender<()>, device_fps: u32, splits: BTreeMap<String, Vec<PartConfig>>) -> Self {
         let (device_fps, _) = watch::channel(device_fps);
-        Self { hub, changes, device_fps, status: Arc::default(), running: Mutex::default() }
+        let (splits, _) = watch::channel(Arc::new(splits));
+        Self { hub, changes, device_fps, splits, status: Arc::default(), running: Mutex::default() }
     }
 
     /// Starts a backend task. Must be called inside a tokio runtime.
@@ -151,7 +157,7 @@ impl Manager {
         let hub = self.hub.clone();
         let task = match cfg.clone() {
             BackendConfig::Openrgb { id, host, port } => {
-                tokio::spawn(openrgb::run(id, host, port, hub, handle, self.device_fps.subscribe()))
+                tokio::spawn(openrgb::run(id, host, port, hub, handle, self.device_fps.subscribe(), self.splits.subscribe()))
             }
             BackendConfig::Sim { id } => tokio::spawn(sim::run(id, hub, handle)),
         };
@@ -189,6 +195,26 @@ impl Manager {
     /// Per-connection cap on update rounds per second.
     pub fn set_device_fps(&self, fps: u32) {
         self.device_fps.send_replace(fps);
+    }
+
+    /// The device a hub device belongs to, if some live device claims that id. Only devices that
+    /// can be split have one.
+    pub fn controller(&self, id: &str) -> Option<ControllerRef> {
+        self.hub.list().iter().find_map(|d| d.controller.as_ref().filter(|c| c.id == id).cloned())
+    }
+
+    /// Splits a device into parts (an empty list shows it as a whole again). The backends apply
+    /// it at once.
+    pub fn set_splits(&self, device: &str, parts: Vec<PartConfig>) {
+        self.splits.send_modify(|current| {
+            let mut all = (**current).clone();
+            if parts.is_empty() {
+                all.remove(device);
+            } else {
+                all.insert(device.to_string(), parts);
+            }
+            *current = Arc::new(all);
+        });
     }
 
     /// An unused id for a new backend of this kind: `openrgb`, `openrgb-2`, ...
@@ -233,7 +259,7 @@ mod tests {
     async fn sim_backend_registers_devices_and_stop_removes_them() {
         let hub = Arc::new(Hub::new());
         let (changes, _keep) = broadcast::channel(16);
-        let mgr = Manager::new(hub.clone(), changes, 30);
+        let mgr = Manager::new(hub.clone(), changes, 30, BTreeMap::new());
         mgr.start(BackendConfig::Sim { id: "sim".into() }).unwrap();
         assert_eq!(mgr.start(BackendConfig::Sim { id: "sim".into() }), Err(BackendError::Duplicate("sim".into())));
         for _ in 0..100 {
