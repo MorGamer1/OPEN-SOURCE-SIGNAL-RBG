@@ -89,6 +89,21 @@ OpenRGB can also run on another computer. In the UI press **Add connection**, ch
 **OpenRGB server**, and enter that computer's address. You can have several
 connections at once; each one is independent.
 
+### Checking what OpenRGB sees
+
+If a device is missing, or drawn in the wrong place, run the probe first:
+
+```sh
+openlumen --probe                    # OpenRGB on this computer
+openlumen --probe 192.168.1.20:6742  # OpenRGB on another computer
+```
+
+It asks OpenRGB for its device list and says what OpenLumen would do with each device: which
+ones it can light, how it would draw their LEDs, and what looks wrong. It only reads. It never
+switches a mode or sends a colour. A short report is printed and a full one is saved to
+`openlumen-probe.json` (serial numbers are left out). If a device is missing from this report
+too, the cause is on OpenRGB's side: check its own Devices tab.
+
 ## Using it
 
 | Where | What you do |
@@ -146,6 +161,10 @@ openlumen [OPTIONS]
   --web-dir <DIR>      folder with the built web UI
   --sim                also run the virtual demo devices (not saved)
   --no-save            do not write the settings file
+  --probe [HOST:PORT]  check what an OpenRGB server lists, print a report and exit
+                       (default 127.0.0.1:6742; nothing is sent to any device)
+  --probe-out <FILE>   where --probe saves its full report (default openlumen-probe.json)
+  --probe-raw          also save each device's raw bytes in that report (may contain serial numbers)
   -v, -vv              more logging
 ```
 

@@ -19,7 +19,11 @@ async fn newer_server_is_downgraded_to_protocol_5_and_fully_parsed() {
     let srv = MockServer::start(MockConfig::new(6, vec![TestController::keyboard()])).await;
     let client = connect(&srv).await;
     assert_eq!(client.protocol_version(), 5);
+    assert_eq!(client.server_protocol_version(), 6, "the server's own answer is kept, uncapped");
     assert_eq!(client.controller_count().await.unwrap(), 1);
+
+    let raw = client.controller_raw(0).await.unwrap();
+    assert_eq!(parse_controller(0, &raw, 5).unwrap(), client.controller(0).await.unwrap(), "raw bytes parse to the same device");
 
     let c = client.controller(0).await.unwrap();
     assert_eq!(c.index, 0);
@@ -87,6 +91,7 @@ async fn server_that_never_answers_the_version_request_is_protocol_0() {
     let srv = MockServer::start(cfg).await;
     let client = connect(&srv).await;
     assert_eq!(client.protocol_version(), 0);
+    assert_eq!(client.server_protocol_version(), 0, "a silent server counts as protocol 0");
     let c = client.controller(0).await.unwrap();
     assert_eq!(c.name, "Test Keyboard");
     assert_eq!(c.vendor, "", "protocol 0 has no vendor field");

@@ -153,6 +153,9 @@ impl Drop for Inner {
 pub struct Client {
     inner: Arc<Inner>,
     protocol: u32,
+    /// What the server answered to the version request, before it is capped at our own
+    /// maximum (0 when it did not answer at all).
+    server_protocol: u32,
 }
 
 impl Client {
@@ -181,9 +184,12 @@ impl Client {
         // and both sides use the lower of the two. Servers that predate versioning never
         // answer, which we treat as protocol 0.
         let reply = shared.request(0, packet_id::REQUEST_PROTOCOL_VERSION, &MAX_PROTOCOL.to_le_bytes(), shared.opts.version_timeout).await;
-        let protocol = match reply {
-            Ok(p) => Reader::new(&p).u32()?.min(MAX_PROTOCOL),
-            Err(Error::Timeout) => 0,
+        let (server_protocol, protocol) = match reply {
+            Ok(p) => {
+                let theirs = Reader::new(&p).u32()?;
+                (theirs, theirs.min(MAX_PROTOCOL))
+            }
+            Err(Error::Timeout) => (0, 0),
             Err(e) => return Err(e),
         };
 
@@ -192,12 +198,18 @@ impl Client {
         shared.write(&proto::encode_packet(0, packet_id::SET_CLIENT_NAME, &name)).await?;
 
         tracing::debug!(protocol, "connected to OpenRGB server");
-        Ok(Self { inner, protocol })
+        Ok(Self { inner, protocol, server_protocol })
     }
 
     /// Protocol version negotiated with the server (0..=5).
     pub fn protocol_version(&self) -> u32 {
         self.protocol
+    }
+
+    /// The highest protocol version the server said it speaks, uncapped (0 if it never
+    /// answered, which is what a server that predates versioning does).
+    pub fn server_protocol_version(&self) -> u32 {
+        self.server_protocol
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
@@ -214,12 +226,18 @@ impl Client {
         Reader::new(&reply).u32()
     }
 
-    pub async fn controller(&self, index: u32) -> Result<Controller> {
+    /// The unparsed description of one device, exactly as the server sent it. Useful to see
+    /// what a device really reports when parsing it fails.
+    pub async fn controller_raw(&self, index: u32) -> Result<Vec<u8>> {
         // Servers speaking protocol >= 1 read the client's version from this request.
         let version = self.protocol.to_le_bytes();
         let payload: &[u8] = if self.protocol == 0 { &[] } else { &version };
         let shared = &self.inner.shared;
-        let reply = shared.request(index, packet_id::REQUEST_CONTROLLER_DATA, payload, shared.opts.request_timeout).await?;
+        shared.request(index, packet_id::REQUEST_CONTROLLER_DATA, payload, shared.opts.request_timeout).await
+    }
+
+    pub async fn controller(&self, index: u32) -> Result<Controller> {
+        let reply = self.controller_raw(index).await?;
         parse_controller(index, &reply, self.protocol)
     }
 

@@ -5,6 +5,7 @@ use clap::Parser;
 use lumen_daemon::app::{Daemon, StartOptions};
 use lumen_daemon::config::{default_config_path, BackendConfig, Config};
 use lumen_daemon::persist::Persist;
+use lumen_daemon::probe::ProbeOptions;
 
 /// OpenLumen: an open-source RGB lighting engine with a web UI.
 #[derive(Parser)]
@@ -26,6 +27,16 @@ struct Args {
     /// Do not write the settings file
     #[arg(long)]
     no_save: bool,
+    /// Check what an OpenRGB server lists, print a report and exit. Nothing is sent to any
+    /// device. Without a value it looks at 127.0.0.1:6742.
+    #[arg(long, value_name = "HOST:PORT", num_args = 0..=1, default_missing_value = lumen_daemon::probe::DEFAULT_ADDRESS)]
+    probe: Option<String>,
+    /// Where --probe saves its full report (default: openlumen-probe.json in this folder)
+    #[arg(long, value_name = "FILE", requires = "probe")]
+    probe_out: Option<PathBuf>,
+    /// Let --probe also save each device's raw bytes (they may contain serial numbers)
+    #[arg(long, requires = "probe")]
+    probe_raw: bool,
     /// More logging (-v debug, -vv trace)
     #[arg(short, long, action = clap::ArgAction::Count)]
     verbose: u8,
@@ -78,6 +89,16 @@ async fn main() -> anyhow::Result<()> {
     };
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(level));
     tracing_subscriber::fmt().with_env_filter(filter).with_target(false).init();
+
+    if let Some(address) = args.probe {
+        let options = ProbeOptions {
+            address,
+            out: args.probe_out.unwrap_or_else(|| PathBuf::from(lumen_daemon::probe::DEFAULT_REPORT_FILE)),
+            raw: args.probe_raw,
+        };
+        let readable = lumen_daemon::probe::run(options).await?;
+        std::process::exit(if readable { 0 } else { 1 });
+    }
 
     let config_path = args.config.unwrap_or_else(default_config_path);
     let mut config = Config::load(&config_path).context("loading settings")?;

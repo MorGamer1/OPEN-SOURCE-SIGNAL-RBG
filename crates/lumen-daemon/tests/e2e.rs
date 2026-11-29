@@ -503,3 +503,120 @@ async fn no_preview_work_happens_without_watchers() {
     assert_eq!(frame, 60);
     r.daemon.shutdown().await;
 }
+
+// ---------------------------------------------------------------------------------------------
+// `openlumen --probe`
+// ---------------------------------------------------------------------------------------------
+
+fn unhex(s: &str) -> Vec<u8> {
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hex")).collect()
+}
+
+#[tokio::test]
+async fn the_probe_reads_a_server_and_never_touches_a_device() {
+    let mut mock = MockServer::start(MockConfig::new(5, vec![TestController::keyboard(), TestController::strip()])).await;
+    let report = lumen_daemon::probe::collect(&mock.addr.to_string(), false).await;
+
+    assert!(report.connected && report.error.is_none());
+    assert_eq!((report.server_protocol, report.protocol_used), (Some(5), Some(5)));
+    assert_eq!(report.devices.len(), 2);
+    let kb = &report.devices[0];
+    assert_eq!((kb.name.as_str(), kb.leds, kb.zones.len()), ("Test Keyboard", 10, 3));
+    assert_eq!(kb.serial, "hidden (6 characters)");
+    assert!(kb.needs_custom_mode && kb.usable && kb.raw_hex.is_none());
+    assert_eq!(report.devices[1].name, "Test Strip");
+    assert!(report.findings.iter().any(|f| f.message.contains("Its active mode \"Static\"")), "{:?}", report.findings);
+    assert!(report.findings.iter().any(|f| f.message.contains("2 zone segments")));
+    assert!(!serde_json::to_string(&report).unwrap().contains("SERIAL"), "the serial number must stay out of the report");
+
+    // Read-only: nothing that changes a device was ever sent.
+    for id in [SETCUSTOMMODE, UPDATELEDS] {
+        assert!(mock.try_next_packet(id, Duration::from_millis(300)).await.is_none(), "packet {id} was sent by the probe");
+    }
+}
+
+#[tokio::test]
+async fn the_probe_can_keep_raw_bytes_that_replay_through_the_parser() {
+    let mock = MockServer::start(MockConfig::new(5, vec![TestController::keyboard()])).await;
+    let report = lumen_daemon::probe::collect(&mock.addr.to_string(), true).await;
+    let raw = report.devices[0].raw_hex.as_deref().expect("raw bytes were asked for");
+    let again = lumen_openrgb::parse_controller(0, &unhex(raw), 5).expect("the saved bytes parse again");
+    assert_eq!((again.name.as_str(), again.leds.len(), again.zones.len()), ("Test Keyboard", 10, 3));
+}
+
+#[tokio::test]
+async fn the_probe_notes_a_newer_server_and_still_reads_it() {
+    let mock = MockServer::start(MockConfig::new(6, vec![TestController::strip()])).await;
+    let report = lumen_daemon::probe::collect(&mock.addr.to_string(), false).await;
+    assert_eq!((report.server_protocol, report.protocol_used), (Some(6), Some(5)));
+    assert_eq!(report.devices.len(), 1);
+    assert!(report.findings.iter().any(|f| f.message.contains("speaks protocol 6")));
+}
+
+#[tokio::test]
+async fn the_probe_keeps_going_past_a_device_it_cannot_parse() {
+    let mut broken = TestController::keyboard();
+    // The map says 2 x 3 but carries three cells.
+    broken.zones[0].matrix = Some((2, 3, vec![0, 1, 2]));
+    let mock = MockServer::start(MockConfig::new(5, vec![broken, TestController::strip()])).await;
+    let report = lumen_daemon::probe::collect(&mock.addr.to_string(), false).await;
+
+    assert_eq!(report.unreadable.len(), 1);
+    assert_eq!(report.unreadable[0].index, 0);
+    assert!(report.unreadable[0].raw_hex.is_some(), "the bytes of an unreadable device are kept so it can be reproduced");
+    assert_eq!(report.devices.len(), 1);
+    assert_eq!(report.devices[0].name, "Test Strip");
+    let problem = report.findings.first().expect("a finding");
+    assert_eq!(problem.level, lumen_daemon::probe::Level::Problem, "problems sort first");
+    assert!(problem.message.contains("could not be read"));
+}
+
+#[tokio::test]
+async fn the_probe_explains_an_unreachable_server() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener); // nothing listens here any more
+    let report = lumen_daemon::probe::collect(&addr.to_string(), false).await;
+    assert!(!report.connected);
+    assert!(report.hint.as_deref().unwrap_or("").contains("isn't answering"), "{:?}", report.hint);
+    let text = lumen_daemon::probe::render_text(&report);
+    assert!(text.contains("Could not connect") && text.contains("Start OpenRGB"));
+}
+
+#[tokio::test]
+async fn the_probe_command_prints_a_report_saves_a_file_and_sets_the_exit_code() {
+    let mock = MockServer::start(MockConfig::new(5, vec![TestController::keyboard(), TestController::strip()])).await;
+    let out = std::env::temp_dir().join(format!("openlumen-probe-test-{}.json", std::process::id()));
+    let (addr, file) = (mock.addr.to_string(), out.clone());
+    let run = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_openlumen")).args(["--probe", &addr, "--probe-out"]).arg(&file).output()
+    })
+    .await
+    .unwrap()
+    .expect("the program runs");
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    println!("{stdout}");
+    assert!(run.status.success(), "exit {:?}: {}", run.status.code(), String::from_utf8_lossy(&run.stderr));
+    assert!(stdout.contains("[0] Test Keyboard (keyboard, ACME)") && stdout.contains("[1] Test Strip"));
+    assert!(stdout.contains("Full report written to"));
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&out).expect("the report file exists")).expect("it is JSON");
+    assert_eq!(saved["devices"].as_array().unwrap().len(), 2);
+    assert_eq!(saved["protocol_used"], 5);
+    let _ = std::fs::remove_file(&out);
+
+    // A server that is not there: advice, a report file all the same, and exit code 1.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (dead, file) = (listener.local_addr().unwrap().to_string(), out.clone());
+    drop(listener);
+    let run = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_openlumen")).args(["--probe", &dead, "--probe-out"]).arg(&file).output()
+    })
+    .await
+    .unwrap()
+    .expect("the program runs");
+    assert_eq!(run.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&run.stdout).contains("Start OpenRGB"));
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    assert_eq!(saved["connected"], false);
+    let _ = std::fs::remove_file(&out);
+}

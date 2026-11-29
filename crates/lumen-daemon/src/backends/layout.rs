@@ -87,6 +87,12 @@ pub fn ring(n: usize) -> (Vec<LedPoint>, f32) {
 }
 
 pub fn derive_layout(c: &Controller) -> Vec<LedPoint> {
+    derive_layout_counted(c).0
+}
+
+/// Like [`derive_layout`], and also says how many LEDs no zone (or matrix map) accounted for.
+/// Those sit on a spare row, so their positions are made up rather than reported by the device.
+pub fn derive_layout_counted(c: &Controller) -> (Vec<LedPoint>, usize) {
     let n = c.leds.len();
     let mut points: Vec<Option<LedPoint>> = vec![None; n];
     let mut y = 0.0f32;
@@ -142,16 +148,19 @@ pub fn derive_layout(c: &Controller) -> Vec<LedPoint> {
 
     // LEDs that no zone accounts for go on a row of their own, so none is ever lost.
     let mut next_x = 0.0;
-    points
+    let mut spare_count = 0;
+    let points = points
         .into_iter()
         .map(|p| {
             p.unwrap_or_else(|| {
                 let spare = LedPoint { x: next_x, y };
                 next_x += 1.0;
+                spare_count += 1;
                 spare
             })
         })
-        .collect()
+        .collect();
+    (points, spare_count)
 }
 
 #[cfg(test)]

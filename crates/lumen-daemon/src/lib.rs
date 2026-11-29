@@ -18,3 +18,4 @@ pub mod guard;
 pub mod hub;
 pub mod persist;
 pub mod preview;
+pub mod probe;
