@@ -45,9 +45,11 @@ Packet ids used:
 | 1051 | `RGBCONTROLLER_UPDATEZONELEDS` | client to server | implemented, not used by the daemon |
 | 1052 | `RGBCONTROLLER_UPDATESINGLELED` | client to server | implemented, not used by the daemon |
 | 1100 | `RGBCONTROLLER_SETCUSTOMMODE` | client to server | none |
+| 1101 | `RGBCONTROLLER_UPDATEMODE` | client to server | `u32` total payload size, `i32` mode index, then the mode written exactly as in a device description (see below) |
 
-Not implemented: editing or saving modes, profiles, resizing zones, the plugin packets.
-OpenLumen never changes a device's own modes; it only streams per-LED colours.
+Not implemented: saving modes, profiles, resizing zones, the plugin packets.
+OpenLumen never edits a device's own modes. It streams per-LED colours, and at shutdown it uses
+`UPDATEMODE` once to put a device back in the mode it was in before (see "Putting a device back").
 
 ## Starting a session
 
@@ -162,3 +164,27 @@ before this is done". That cheap request is used as a barrier (`Client::sync`).
 - Does a device whose mode is not per-LED switch correctly on connect?
 - Does hot-plugging a device in OpenRGB make it appear or disappear without a restart?
 - Which `device_fps` does each controller tolerate? Lower it for flicker.
+
+## Putting a device back
+
+Before the first `SETCUSTOMMODE` for a device, the daemon keeps a copy of the mode that was active
+(the parsed `Mode`, from the device description). When OpenLumen stops, it sends `UPDATEMODE` for
+that mode and then a `sync` (the cheap count request), so the server has handled it before we
+disconnect. Nothing is sent after that.
+
+The mode is written the way a device description writes it: name (`u16` length including the
+NUL, then the bytes and the NUL), `i32` value, `u32` flags, speed min and max, brightness min and
+max (protocol 3 and up), colour min and max, speed, brightness (protocol 3 and up), direction,
+colour mode, `u16` colour count and the colours (4 bytes each). `controller::encode_mode` is the
+mirror of `parse_mode`, and a test round-trips a mode through both at every protocol version.
+
+How sure we are of this layout:
+
+- The packet id (1101) and the field order are confirmed by the independent client library that
+  `tests/crosscheck.rs` uses: it sends the same bytes for the same mode. The one difference is the
+  first field, which that library fills with the payload size minus the size field itself, as it
+  does for the LED packets (see the note at the top of that test); we follow OpenRGB's own client
+  and send the full payload size.
+- Not yet confirmed against a real server. If a device does not come back, that is what to look at
+  first. `--keep-lights` turns the whole thing off.
+

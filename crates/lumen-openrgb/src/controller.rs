@@ -208,6 +208,39 @@ fn parse_mode(r: &mut Reader<'_>, protocol: u32) -> Result<Mode> {
     })
 }
 
+/// Writes a mode the way `parse_mode` reads it, for a server speaking `protocol`. The mirror
+/// image is what `UPDATEMODE` carries; a round trip through both gives the mode back.
+pub fn encode_mode(out: &mut Vec<u8>, mode: &Mode, protocol: u32) {
+    let put_u32 = |out: &mut Vec<u8>, v: u32| out.extend_from_slice(&v.to_le_bytes());
+    // `u16` length counting the trailing NUL, then the bytes and the NUL.
+    let name = mode.name.as_bytes();
+    let name = &name[..name.len().min(usize::from(u16::MAX) - 1)];
+    out.extend_from_slice(&((name.len() + 1) as u16).to_le_bytes());
+    out.extend_from_slice(name);
+    out.push(0);
+    out.extend_from_slice(&mode.value.to_le_bytes());
+    put_u32(out, mode.flags);
+    put_u32(out, mode.speed_min);
+    put_u32(out, mode.speed_max);
+    if protocol >= 3 {
+        put_u32(out, mode.brightness_min);
+        put_u32(out, mode.brightness_max);
+    }
+    put_u32(out, mode.colors_min);
+    put_u32(out, mode.colors_max);
+    put_u32(out, mode.speed);
+    if protocol >= 3 {
+        put_u32(out, mode.brightness);
+    }
+    put_u32(out, mode.direction);
+    put_u32(out, mode.color_mode);
+    let colors = &mode.colors[..mode.colors.len().min(usize::from(u16::MAX))];
+    out.extend_from_slice(&(colors.len() as u16).to_le_bytes());
+    for c in colors {
+        out.extend_from_slice(&[c.r, c.g, c.b, 0]);
+    }
+}
+
 fn parse_zone(r: &mut Reader<'_>, protocol: u32) -> Result<Zone> {
     let name = r.string()?;
     let zone_type = ZoneType::from(r.u32()?);
@@ -298,4 +331,58 @@ pub fn parse_controller(index: u32, payload: &[u8], protocol: u32) -> Result<Con
         led_display_names,
         flags,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> Mode {
+        Mode {
+            name: "Rainbow Wave".into(),
+            value: 7,
+            flags: 0x31,
+            speed_min: 1,
+            speed_max: 10,
+            brightness_min: 0,
+            brightness_max: 100,
+            colors_min: 0,
+            colors_max: 2,
+            speed: 6,
+            brightness: 80,
+            direction: 2,
+            color_mode: 3,
+            colors: vec![Rgb::new(255, 0, 0), Rgb::new(1, 2, 3)],
+        }
+    }
+
+    /// What `parse_mode` should give back for `protocol`: fields that version does not carry read as 0.
+    fn as_seen_by(protocol: u32, mut m: Mode) -> Mode {
+        if protocol < 3 {
+            m.brightness_min = 0;
+            m.brightness_max = 0;
+            m.brightness = 0;
+        }
+        m
+    }
+
+    #[test]
+    fn a_mode_survives_a_round_trip_at_every_protocol_version() {
+        for protocol in 0..=MAX_PROTOCOL {
+            let mut bytes = Vec::new();
+            encode_mode(&mut bytes, &sample(), protocol);
+            let mut r = Reader::new(&bytes);
+            let back = parse_mode(&mut r, protocol).unwrap();
+            assert_eq!(back, as_seen_by(protocol, sample()), "protocol {protocol}");
+            assert_eq!(r.remaining(), 0, "protocol {protocol}: nothing may be left over");
+        }
+    }
+
+    #[test]
+    fn a_mode_without_colours_round_trips() {
+        let mode = Mode { colors: vec![], name: String::new(), ..sample() };
+        let mut bytes = Vec::new();
+        encode_mode(&mut bytes, &mode, 5);
+        assert_eq!(parse_mode(&mut Reader::new(&bytes), 5).unwrap(), mode);
+    }
 }

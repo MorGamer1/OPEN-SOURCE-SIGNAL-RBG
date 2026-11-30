@@ -69,11 +69,28 @@ pub fn line(n: usize) -> Vec<LedPoint> {
 }
 
 /// The LEDs of a part: a row, or a circle for a fan or a pump ring (a circle needs 3 or more).
-pub fn part_layout(shape: crate::config::PartShape, count: usize) -> Vec<LedPoint> {
+///
+/// `top` and `reverse` say how a ring hangs: which LED of the chain is at the top, and whether
+/// the chain runs counter-clockwise. They do nothing to a strip.
+pub fn part_layout(shape: crate::config::PartShape, count: usize, top: usize, reverse: bool) -> Vec<LedPoint> {
     match shape {
-        crate::config::PartShape::Ring if count >= 3 => ring(count).0,
+        crate::config::PartShape::Ring if count >= 3 => ring_oriented(count, top, reverse),
         _ => line(count),
     }
+}
+
+/// A ring whose LED number `top` (from 0, along the chain) is at 12 o'clock and whose chain runs
+/// clockwise, or counter-clockwise with `reverse`. `ring(n)` is the case `top = 0`, clockwise.
+pub fn ring_oriented(n: usize, top: usize, reverse: bool) -> Vec<LedPoint> {
+    let base = ring(n).0;
+    let top = top % n.max(1);
+    (0..n)
+        .map(|i| {
+            // The position round the circle (0 = top, counting clockwise) that chain LED `i` sits at.
+            let place = if reverse { (top + n - i) % n } else { (i + n - top) % n };
+            base[place]
+        })
+        .collect()
 }
 
 /// `w` x `h` LEDs, row by row.
@@ -361,6 +378,37 @@ mod tests {
         sorted.dedup();
         assert_eq!(sorted.len(), 4, "{ids:?}");
         assert!(ids.iter().all(|id| id.chars().all(|c| c.is_ascii_alphanumeric() || c == ':' || c == '-')), "{ids:?}");
+    }
+
+    #[test]
+    fn a_ring_can_start_anywhere_and_run_either_way() {
+        let base = ring(8).0;
+        assert_eq!(ring_oriented(8, 0, false), base, "the default is the plain ring");
+        // LED 3 at the top: LED 3 sits where position 0 is, LED 4 where position 1 is, and so on round.
+        let from3 = ring_oriented(8, 3, false);
+        assert_eq!(from3[3], base[0]);
+        assert_eq!(from3[4], base[1]);
+        assert_eq!(from3[2], base[7], "the LED before the top is just left of it");
+        // Counter-clockwise from the top: the next LED is just left of the top instead.
+        let backwards = ring_oriented(8, 3, true);
+        assert_eq!(backwards[3], base[0]);
+        assert_eq!(backwards[4], base[7]);
+        assert_eq!(backwards[2], base[1]);
+        for points in [&from3, &backwards] {
+            let mut sorted: Vec<(i32, i32)> = points.iter().map(|p| ((p.x * 100.0) as i32, (p.y * 100.0) as i32)).collect();
+            sorted.sort();
+            sorted.dedup();
+            assert_eq!(sorted.len(), 8, "every LED keeps a place of its own");
+        }
+        assert_eq!(ring_oriented(8, 11, false), ring_oriented(8, 3, false), "a top past the end wraps round");
+    }
+
+    #[test]
+    fn orientation_does_not_touch_strips_or_tiny_rings() {
+        use crate::config::PartShape;
+        assert_eq!(part_layout(PartShape::Strip, 5, 3, true), line(5));
+        assert_eq!(part_layout(PartShape::Ring, 2, 1, true), line(2), "under 3 LEDs a ring is a line");
+        assert_eq!(part_layout(PartShape::Ring, 12, 0, false), ring(12).0);
     }
 
     #[test]

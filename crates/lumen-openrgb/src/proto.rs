@@ -9,6 +9,7 @@
 
 use lumen_core::Rgb;
 
+use crate::controller::{encode_mode, Mode};
 use crate::error::{protocol_err, Result};
 
 pub const MAGIC: [u8; 4] = *b"ORGB";
@@ -29,6 +30,7 @@ pub mod packet_id {
     pub const RGBCONTROLLER_UPDATEZONELEDS: u32 = 1051;
     pub const RGBCONTROLLER_UPDATESINGLELED: u32 = 1052;
     pub const RGBCONTROLLER_SETCUSTOMMODE: u32 = 1100;
+    pub const RGBCONTROLLER_UPDATEMODE: u32 = 1101;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,6 +118,21 @@ pub fn encode_update_single_led(dev_id: u32, led: i32, color: Rgb) -> Vec<u8> {
     encode_packet(dev_id, packet_id::RGBCONTROLLER_UPDATESINGLELED, &payload)
 }
 
+/// `UPDATEMODE`: `u32 total payload size | i32 mode index | the mode as a device description lists it`.
+/// The server makes that mode the device's active one, with the speed, brightness, direction and
+/// colours given here.
+pub fn encode_update_mode(dev_id: u32, mode_index: i32, mode: &Mode, protocol: u32) -> Vec<u8> {
+    let mut body = Vec::new();
+    encode_mode(&mut body, mode, protocol);
+    let payload_len = 4 + 4 + body.len();
+    let mut out = Vec::with_capacity(HEADER_LEN + payload_len);
+    out.extend_from_slice(&encode_header(dev_id, packet_id::RGBCONTROLLER_UPDATEMODE, payload_len as u32));
+    out.extend_from_slice(&(payload_len as u32).to_le_bytes());
+    out.extend_from_slice(&mode_index.to_le_bytes());
+    out.extend_from_slice(&body);
+    out
+}
+
 /// Bounds-checked little-endian reader over a byte slice.
 pub struct Reader<'a> {
     buf: &'a [u8],
@@ -198,6 +215,36 @@ mod tests {
         assert_eq!(u32::from_le_bytes(p[16..20].try_into().unwrap()) as usize, payload_len);
         assert_eq!(&p[20..22], &[2, 0]);
         assert_eq!(&p[22..], &[1, 2, 3, 0, 4, 5, 6, 0]);
+    }
+
+    #[test]
+    fn update_mode_layout() {
+        let mode = Mode {
+            name: "Static".into(),
+            value: 1,
+            flags: 0x40,
+            speed_min: 0,
+            speed_max: 0,
+            brightness_min: 0,
+            brightness_max: 100,
+            colors_min: 1,
+            colors_max: 1,
+            speed: 0,
+            brightness: 100,
+            direction: 0,
+            color_mode: 2,
+            colors: vec![Rgb::new(9, 8, 7)],
+        };
+        let p = encode_update_mode(3, 4, &mode, 5);
+        let h: [u8; HEADER_LEN] = p[..HEADER_LEN].try_into().unwrap();
+        let header = decode_header(&h).unwrap();
+        assert_eq!((header.dev_id, header.pkt_id), (3, packet_id::RGBCONTROLLER_UPDATEMODE));
+        assert_eq!(header.size as usize, p.len() - HEADER_LEN);
+        assert_eq!(u32::from_le_bytes(p[16..20].try_into().unwrap()), header.size, "the first field repeats the payload size");
+        assert_eq!(i32::from_le_bytes(p[20..24].try_into().unwrap()), 4, "then comes the mode index");
+        assert_eq!(&p[24..26], &[7, 0], "then the name, length including the NUL");
+        assert_eq!(&p[26..33], b"Static\0");
+        assert_eq!(&p[p.len() - 4..], &[9, 8, 7, 0], "the colours come last");
     }
 
     #[test]

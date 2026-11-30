@@ -1,4 +1,4 @@
-import type { DaemonState, DevicePatch, EffectInfo, NewBackend, ParamValue, PartConfig, SettingsPatch } from './types';
+import type { DaemonState, DevicePatch, EffectInfo, LocateRun, NewBackend, ParamValue, PartConfig, SettingsPatch } from './types';
 
 /** A request the daemon refused. `message` is the daemon's own explanation. */
 export class ApiError extends Error {
@@ -51,6 +51,10 @@ export const api = {
   patchDevice: (id: string, patch: DevicePatch) => send('PATCH', `/api/devices/${encodeURIComponent(id)}`, patch),
   /** Splits a device into parts. An empty list shows it as one device again. */
   putSplits: (deviceId: string, parts: PartConfig[]) => send('PUT', `/api/splits/${encodeURIComponent(deviceId)}`, { parts }),
+  /** Lights a run of the device's LEDs and turns the rest of it off for a few seconds. */
+  locate: (deviceId: string, run: LocateRun) => send('POST', `/api/locate/${encodeURIComponent(deviceId)}`, run),
+  /** Gives the device back to the effect. */
+  stopLocate: (deviceId: string) => send('DELETE', `/api/locate/${encodeURIComponent(deviceId)}`),
   resetLayout: () => send('POST', '/api/layout/reset'),
   /** Saves the current look under a name (replacing one with that name). */
   savePreset: (name: string) => send('PUT', `/api/presets/${encodeURIComponent(name)}`),

@@ -2,8 +2,10 @@ import { useState } from 'react';
 import { api } from '../api/client';
 import type { ControllerRef, PartConfig } from '../api/types';
 import { plural } from '../lib/format';
-import { formatParts, parseParts } from '../lib/parts';
+import { appendPart, formatParts, nextFreeLed, parseParts } from '../lib/parts';
 import { describeError } from '../state/toasts';
+import { ChainMapper } from './ChainMapper';
+import { RingTools } from './RingTools';
 import { Field } from './ui';
 
 const EXAMPLE = 'Fan 1, 1, 16, ring\nFan 2, 17, 32, ring\nStrip, 33, 62, strip';
@@ -19,6 +21,7 @@ export function PartsEditor({ controller, parts }: { controller: ControllerRef; 
   const [seen, setSeen] = useState(saved);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [mapping, setMapping] = useState(false);
 
   // When the daemon's saved parts change, show them. Typing alone never resets the box.
   if (saved !== seen) {
@@ -54,12 +57,29 @@ export function PartsEditor({ controller, parts }: { controller: ControllerRef; 
       <h3 className="font-medium">Parts</h3>
       <p className="text-meta text-muted">
         {controller.name} has {plural(controller.leds, 'LED')}, numbered 1 to {controller.leds} along its headers. Split it into the fans and strips plugged into it: one
-        part per line, as name, first LED, last LED, ring or strip.
+        part per line, as name, first LED, last LED, ring or strip. For a ring you can add top 4 (which LED is at the top) and clockwise or counter-clockwise; the tools below do that for you.
       </p>
       {controller.zones.length > 1 && (
         <p className="text-meta text-muted">
           Its headers: {controller.zones.map((z) => `${z.name} ${z.first + 1} to ${z.first + z.count}`).join(', ')}.
         </p>
+      )}
+      {mapping ? (
+        <ChainMapper
+          controller={controller}
+          start={nextFreeLed(text, controller.leds)}
+          onAdd={(part) => {
+            setText((t) => appendPart(t, part));
+            setError(null);
+          }}
+          onClose={() => setMapping(false)}
+        />
+      ) : (
+        <div>
+          <button type="button" className="btn" onClick={() => setMapping(true)}>
+            Find where each part starts and ends
+          </button>
+        </div>
       )}
       <Field label="One part per line">
         {(id) => (
@@ -92,6 +112,7 @@ export function PartsEditor({ controller, parts }: { controller: ControllerRef; 
         </button>
       </div>
       <p className="text-meta text-muted">To see which part is which, switch the other parts off with their Lit switch.</p>
+      {parts && parts.length > 0 && <RingTools controller={controller} parts={parts} />}
     </section>
   );
 }

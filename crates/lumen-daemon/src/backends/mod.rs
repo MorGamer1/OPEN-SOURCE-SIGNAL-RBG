@@ -5,6 +5,7 @@
 //! virtual devices); each reconnects on its own and none can stall another.
 
 pub mod layout;
+pub mod locate;
 pub mod openrgb;
 pub mod sim;
 
@@ -12,15 +13,33 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::Serialize;
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::config::{BackendConfig, PartConfig};
 use crate::hub::{ControllerRef, Hub};
+pub use locate::LocateSpec;
 
 /// Devices split into parts, by the id of the device that is split. Shared with the backends,
 /// which pick up changes while they run.
 pub type Splits = Arc<BTreeMap<String, Vec<PartConfig>>>;
+
+/// What the rest of the program can ask a running backend to do besides streaming frames.
+pub enum Control {
+    /// Light a run of one controller's LEDs and nothing else (`Some`), or stop doing that (`None`).
+    Locate { controller: String, spec: Option<LocateSpec> },
+    /// Put every device back in the mode it was in before OpenLumen took it over, then stop
+    /// sending colours. Answers with how many devices were put back.
+    Restore(oneshot::Sender<usize>),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum LocateError {
+    /// No live device has this id.
+    Unknown,
+    /// The request does not fit the device.
+    Invalid(String),
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -106,6 +125,8 @@ fn validate(cfg: &BackendConfig) -> Result<(), BackendError> {
 struct Running {
     cfg: BackendConfig,
     task: JoinHandle<()>,
+    /// How to talk to the task; only backends that drive real devices have one.
+    control: Option<mpsc::UnboundedSender<Control>>,
     /// False for backends that only live for this run (`--sim`): they never reach the settings file.
     saved: bool,
 }
@@ -155,13 +176,16 @@ impl Manager {
         );
         let handle = StatusHandle { id: id.clone(), map: self.status.clone(), changes: self.changes.clone() };
         let hub = self.hub.clone();
-        let task = match cfg.clone() {
+        let (task, control) = match cfg.clone() {
             BackendConfig::Openrgb { id, host, port } => {
-                tokio::spawn(openrgb::run(id, host, port, hub, handle, self.device_fps.subscribe(), self.splits.subscribe()))
+                let (control, commands) = mpsc::unbounded_channel();
+                let inputs = openrgb::Inputs { fps: self.device_fps.subscribe(), splits: self.splits.subscribe(), commands };
+                let task = tokio::spawn(openrgb::run(id, host, port, hub, handle, inputs));
+                (task, Some(control))
             }
-            BackendConfig::Sim { id } => tokio::spawn(sim::run(id, hub, handle)),
+            BackendConfig::Sim { id } => (tokio::spawn(sim::run(id, hub, handle)), None),
         };
-        running.insert(id, Running { cfg, task, saved });
+        running.insert(id, Running { cfg, task, control, saved });
         let _ = self.changes.send(());
         Ok(())
     }
@@ -201,6 +225,51 @@ impl Manager {
     /// can be split have one.
     pub fn controller(&self, id: &str) -> Option<ControllerRef> {
         self.hub.list().iter().find_map(|d| d.controller.as_ref().filter(|c| c.id == id).cloned())
+    }
+
+    /// Lights a run of a device's LEDs and turns the rest of that device off, for a few seconds
+    /// (`Some`), or hands it back to the effect at once (`None`). The numbers are LEDs of the whole
+    /// device, counted from 0, whatever its parts are.
+    pub fn locate(&self, controller: &str, spec: Option<LocateSpec>) -> Result<(), LocateError> {
+        let (backend, device) = self
+            .hub
+            .list()
+            .iter()
+            .find_map(|d| d.controller.as_ref().filter(|c| c.id == controller).map(|c| (d.backend.clone(), c.clone())))
+            .ok_or(LocateError::Unknown)?;
+        if let Some(spec) = &spec {
+            spec.check(device.leds).map_err(LocateError::Invalid)?;
+        }
+        let running = lock(&self.running);
+        let control = running.get(&backend).and_then(|r| r.control.as_ref()).ok_or(LocateError::Unknown)?;
+        control.send(Control::Locate { controller: controller.to_string(), spec }).map_err(|_| LocateError::Unknown)
+    }
+
+    /// Asks every connected OpenRGB backend to put its devices back the way they were before
+    /// OpenLumen took them over, and waits up to `wait` for them to finish. Returns how many devices
+    /// were put back. Backends that are not connected have nothing to put back.
+    pub async fn restore_all(&self, wait: std::time::Duration) -> usize {
+        let mut waiting = Vec::new();
+        {
+            let running = lock(&self.running);
+            let status = lock(&self.status);
+            for (id, r) in running.iter() {
+                let connected = status.get(id).is_some_and(|s| s.state == State::Connected);
+                let Some(control) = r.control.as_ref().filter(|_| connected) else { continue };
+                let (done, answer) = oneshot::channel();
+                if control.send(Control::Restore(done)).is_ok() {
+                    waiting.push(answer);
+                }
+            }
+        }
+        let all = async {
+            let mut restored = 0;
+            for answer in waiting {
+                restored += answer.await.unwrap_or(0);
+            }
+            restored
+        };
+        tokio::time::timeout(wait, all).await.unwrap_or(0)
     }
 
     /// Splits a device into parts (an empty list shows it as a whole again). The backends apply

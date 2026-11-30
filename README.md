@@ -136,6 +136,25 @@ then shows up as its own device that you can place on the plot. To find out whic
 switch the other parts off with their **Lit** switch. Parts are saved in the settings file (as
 `first`, counted from 0, and `count`) and can be changed any time.
 
+**Setup tools** (they light your real LEDs, but only while you use them, and let go by themselves
+after about 20 seconds if you close the page):
+
+- **Find where each part starts and ends** (button above the list). Pick a header, then move
+  along its LEDs with the slider or the +1 / +10 buttons. The LEDs you point at stay lit, the rest
+  of that device goes dark, so you can see where one fan finishes and the next one begins. By
+  default it lights everything from the next free LED up to the one you are on ("the part so far").
+  Give the part a name and shape, press **Add**, and it is appended to the list; then go on to the
+  next one. Press **Apply** when the list is complete.
+- **Rings: top and direction** (appears under the list for every ring). A ring's LEDs are a
+  chain that starts somewhere and runs one way round. **Show direction** lights the first LED red,
+  the second green and the third blue, so you can see which way it goes: choose clockwise if red,
+  green, blue runs the way a clock's hands go, otherwise counter-clockwise. Then step **Top LED**
+  until the single LED that lights is at 12 o'clock as you look at the fan. The picture on the plot
+  then matches the real fan, and effects such as a spinning gradient turn the right way.
+
+In the text list these are written after `ring`: `Fan 1, 1, 12, ring, top 4, counter-clockwise`
+(`top 4` is the fourth LED of that part). Both are saved with the part.
+
 ### Presets and layouts
 
 In the left column, **Presets** saves the current look (the effect with all its settings, plus the
@@ -177,6 +196,7 @@ defaults and out-of-range numbers are clamped.
   "listen": "127.0.0.1:7878",
   "fps": 60,
   "device_fps": 30,
+  "restore_on_exit": true,
   "brightness": 1.0,
   "gamma": 1.0,
   "backends": [
@@ -200,6 +220,8 @@ openlumen [OPTIONS]
   --web-dir <DIR>      folder with the built web UI
   --sim                also run the virtual demo devices (not saved)
   --no-save            do not write the settings file
+  --keep-lights        when stopping, leave the lights as they are (do not put devices back
+                       in the mode they were in before)
   --probe [HOST:PORT]  check what an OpenRGB server lists, print a report and exit
                        (default 127.0.0.1:6742; nothing is sent to any device)
   --probe-out <FILE>   where --probe saves its full report (default openlumen-probe.json)
@@ -220,9 +242,14 @@ Do not change `--listen` to anything but a loopback address unless you have read
 - **Off means dark.** Switching a device off in OpenLumen sends it black, once, and
   then leaves it alone. To let another program have a device, stop OpenLumen or remove
   the connection.
-- **Nothing is restored on exit.** OpenLumen does not switch lights off or bring back
-  a device's previous mode when it stops. They keep their last colours until
-  something else, such as OpenRGB, changes them.
+- **Devices are put back when OpenLumen stops.** Before OpenLumen switches a device to its per-LED
+  mode it remembers the mode the device was in (a rainbow set in OpenRGB, the motherboard's own
+  effect, ...). When you stop OpenLumen with Ctrl+C, or close its console window on Windows, it asks
+  OpenRGB to put each such device back in that mode first. Start with `--keep-lights` (or set
+  `"restore_on_exit": false` in the settings file) to leave the lights as they are instead. A
+  device that was already in a per-LED mode has nothing to put back and keeps its last colours.
+  If OpenLumen is killed (power cut, task manager), nothing is restored. Tested against a pretend
+  OpenRGB server; not yet against real hardware.
 - **Try one device first.** Switch the others off in the Devices list, check that it
   behaves, then enable the rest.
 - **Devices are remembered by name.** OpenRGB gives no permanent id to its devices, so
@@ -299,7 +326,10 @@ These numbers say nothing about USB latency, which was not measured.
 
 ## Roadmap
 
-1. **Try it on real hardware** and fix what that finds. Everything else waits on this.
+1. **Try it on real hardware** and fix what that finds. Everything else waits on this. The setup
+   tools (finding where parts start and end, ring orientation, putting devices back on exit) are
+   built; the first two are only checked against a pretend OpenRGB, so please try them on the
+   motherboard.
 2. **Lightscript host**: run SignalRGB-style HTML canvas effects (`<meta>` controls
    already share a schema with the built-in effects). See
    [docs/signalrgb-notes.md](docs/signalrgb-notes.md).

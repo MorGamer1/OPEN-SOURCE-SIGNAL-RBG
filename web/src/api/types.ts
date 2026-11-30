@@ -50,6 +50,22 @@ export interface PartConfig {
   first: number;
   count: number;
   shape: PartShape;
+  /** Rings only: which LED of the part (from 0, along the chain) is at the top. Left out when 0. */
+  top?: number;
+  /** Rings only: the chain runs counter-clockwise from the top. Left out when false. */
+  reverse?: boolean;
+}
+
+/** How to light a run of LEDs to find them: all white, or red, green, blue along the chain. */
+export type LocateMode = 'range' | 'direction';
+
+export interface LocateRun {
+  /** First LED of the run, counted from 0 along the whole device. */
+  first: number;
+  count: number;
+  mode?: LocateMode;
+  /** How long it stays lit if nobody asks again. */
+  seconds?: number;
 }
 
 /** A zone of a device (a lighting header, a keyboard matrix, ...): a run of its LEDs. */

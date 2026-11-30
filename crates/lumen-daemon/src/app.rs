@@ -37,12 +37,16 @@ pub struct StartOptions {
     pub web_dir: Option<PathBuf>,
     /// Backends to run in addition to the saved ones. They are never written to the settings.
     pub extra_backends: Vec<BackendConfig>,
+    /// Leave the devices as they are when the daemon stops, whatever the settings say.
+    pub keep_lights: bool,
 }
 
 pub struct Daemon {
     pub app: Arc<App>,
     /// The address actually bound (useful when the configured port was 0).
     pub addr: SocketAddr,
+    /// Whether to put devices back in their previous mode at shutdown.
+    restore_on_exit: bool,
     stop_server: Option<oneshot::Sender<()>>,
     server: JoinHandle<()>,
     saver: JoinHandle<()>,
@@ -91,12 +95,20 @@ impl Daemon {
             }
         });
         let saver = tokio::spawn(persist.run_saver());
-        Ok(Daemon { app, addr, stop_server: Some(stop_server), server, saver })
+        Ok(Daemon { app, addr, restore_on_exit: cfg.restore_on_exit && !opts.keep_lights, stop_server: Some(stop_server), server, saver })
     }
 
-    /// Stops accepting connections, closes WebSockets, stops the backends and the render
-    /// thread, and writes the settings one last time.
+    /// Puts the devices back the way they were (unless told not to), stops accepting connections,
+    /// closes WebSockets, stops the backends and the render thread, and writes the settings one
+    /// last time. The devices come first: a console window being closed gives the program only a
+    /// few seconds.
     pub async fn shutdown(mut self) {
+        if self.restore_on_exit {
+            let restored = self.app.manager.restore_all(Duration::from_secs(2)).await;
+            if restored > 0 {
+                tracing::info!("put {restored} device(s) back the way they were before OpenLumen");
+            }
+        }
         let _ = self.app.shutdown.send(true);
         if let Some(stop) = self.stop_server.take() {
             let _ = stop.send(());

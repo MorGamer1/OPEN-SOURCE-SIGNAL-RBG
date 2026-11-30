@@ -10,7 +10,7 @@ use tokio::net::{TcpStream, ToSocketAddrs};
 use tokio::sync::{broadcast, oneshot, Mutex as AsyncMutex};
 use tokio::time::timeout;
 
-use crate::controller::{parse_controller, Controller};
+use crate::controller::{parse_controller, Controller, Mode};
 use crate::error::{protocol_err, Error, Result};
 use crate::proto::{self, packet_id, Reader, HEADER_LEN, MAX_PROTOCOL};
 
@@ -253,6 +253,15 @@ impl Client {
     /// Asks the server to switch the device to its Direct/Custom/Static per-LED mode.
     pub async fn set_custom_mode(&self, index: u32) -> Result<()> {
         self.inner.shared.write(&proto::encode_packet(index, packet_id::RGBCONTROLLER_SETCUSTOMMODE, &[])).await
+    }
+
+    /// Makes `mode` (the device's mode number `mode_index`) the active mode, with the settings it
+    /// carries. Used to put a device back the way it was.
+    pub async fn update_mode(&self, index: u32, mode_index: u32, mode: &Mode) -> Result<()> {
+        let Ok(mode_index) = i32::try_from(mode_index) else {
+            return protocol_err("mode index out of range");
+        };
+        self.inner.shared.write(&proto::encode_update_mode(index, mode_index, mode, self.protocol)).await
     }
 
     /// Sets every LED of a device. `colors` must have one entry per LED.

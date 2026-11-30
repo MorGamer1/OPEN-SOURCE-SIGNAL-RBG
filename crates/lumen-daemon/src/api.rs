@@ -7,7 +7,9 @@
 //! PATCH  /api/effect/params     {"speed": 5, "color": "#ff0000"}    change parameters
 //! PATCH  /api/settings          {"brightness", "gamma", "fps", "device_fps"}
 //! PATCH  /api/devices/{id}      {"x", "y", "scale", "enabled", "brightness"}
-//! PUT    /api/splits/{id}       {"parts": [{"name", "first", "count", "shape"}]}
+//! PUT    /api/splits/{id}       {"parts": [{"name", "first", "count", "shape", "top", "reverse"}]}
+//! POST   /api/locate/{id}       {"first", "count", "mode", "seconds"}  light a run of LEDs, the rest off
+//! DELETE /api/locate/{id}       hand the device back to the effect
 //! PUT    /api/presets/{name}    save the current look; POST .../apply, DELETE
 //! PUT    /api/layouts/{name}    save the current arrangement; POST .../apply, DELETE
 //! POST   /api/layout/reset      pack all devices onto the canvas again
@@ -37,7 +39,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tower_http::services::ServeDir;
 
 use crate::app::App;
-use crate::backends::{BackendError, BackendStatus};
+use crate::backends::{BackendError, BackendStatus, LocateError, LocateSpec};
 use crate::config::{clean_name, validate_parts, BackendConfig, EffectConfig, LayoutConfig, PartConfig, PresetConfig, MAX_SAVED};
 use crate::engine::{Command, CommandError, DevicePatch, SettingsPatch, Snapshot};
 use crate::guard::{self, Guard};
@@ -252,6 +254,32 @@ async fn put_splits(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Lights a run of a device's LEDs and turns the rest of that device off for a few seconds, so a
+/// person can see which physical thing those LEDs are. Sending it again moves or extends the
+/// light. The numbers count LEDs of the whole device, from 0, whatever its parts are.
+async fn post_locate(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    req: Result<Json<LocateSpec>, JsonRejection>,
+) -> ApiResult<StatusCode> {
+    let spec = body(req)?;
+    locate(&app, &id, Some(spec))
+}
+
+async fn delete_locate(State(app): State<Arc<App>>, Path(id): Path<String>) -> ApiResult<StatusCode> {
+    locate(&app, &id, None)
+}
+
+fn locate(app: &App, id: &str, spec: Option<LocateSpec>) -> ApiResult<StatusCode> {
+    match app.manager.locate(id, spec) {
+        Ok(()) => Ok(StatusCode::NO_CONTENT),
+        Err(LocateError::Invalid(why)) => Err(ApiError::new(StatusCode::BAD_REQUEST, why)),
+        Err(LocateError::Unknown) => {
+            Err(ApiError::new(StatusCode::NOT_FOUND, format!("there is no connected device '{id}' to light; is OpenRGB connected?")))
+        }
+    }
+}
+
 // ---- presets and layouts ---------------------------------------------------------------
 
 fn saved_name(raw: &str) -> ApiResult<String> {
@@ -461,6 +489,7 @@ pub fn router(app: Arc<App>, guard: Guard, web_dir: Option<std::path::PathBuf>) 
         .route("/api/settings", patch(patch_settings))
         .route("/api/devices/{id}", patch(patch_device))
         .route("/api/splits/{id}", put(put_splits))
+        .route("/api/locate/{id}", post(post_locate).delete(delete_locate))
         .route("/api/presets/{name}", put(save_preset).delete(delete_preset))
         .route("/api/presets/{name}/apply", post(apply_preset))
         .route("/api/layouts/{name}", put(save_layout).delete(delete_layout))

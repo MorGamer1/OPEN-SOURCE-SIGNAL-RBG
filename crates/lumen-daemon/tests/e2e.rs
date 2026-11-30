@@ -740,7 +740,14 @@ async fn bad_splits_are_refused_with_a_reason_and_change_nothing() {
 #[tokio::test]
 async fn saved_parts_are_applied_when_the_device_appears_and_bad_ones_are_ignored() {
     use lumen_daemon::config::{PartConfig, PartShape};
-    let part = |name: &str, first: u32, count: u32| PartConfig { name: name.into(), first, count, shape: PartShape::Strip };
+    let part = |name: &str, first: u32, count: u32| PartConfig {
+        name: name.into(),
+        first,
+        count,
+        shape: PartShape::Strip,
+        top: 0,
+        reverse: false,
+    };
 
     let r = rig_with(vec![TestController::strip()], |cfg| {
         cfg.splits.insert("rig:test-strip".into(), vec![part("A", 0, 1), part("B", 1, 2)]);
@@ -917,5 +924,240 @@ async fn applying_a_layout_packs_devices_it_does_not_know_into_free_spots() {
     let (sx, sy) = (strip["placement"]["x"].as_f64().unwrap(), strip["placement"]["y"].as_f64().unwrap());
     assert!(sx >= kb_right || sy >= kb_bottom, "the strip at ({sx}, {sy}) overlaps the keyboard");
     assert!(r.daemon.app.persist.read(|c| c.devices.contains_key("rig:test-strip")), "and its place is remembered");
+    r.daemon.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Setup tools: finding LEDs, ring orientation, putting devices back
+// ---------------------------------------------------------------------------------------------
+
+const UPDATEMODE: u32 = 1101;
+
+/// 10 LEDs: 2, 3 and 4 lit, everything else off, the way a locate of those three looks.
+fn lit_2_to_4() -> Vec<[u8; 3]> {
+    (0..10).map(|i| if (2..5).contains(&i) { [200, 200, 200] } else { [0, 0, 0] }).collect()
+}
+
+#[tokio::test]
+async fn a_run_of_leds_can_be_lit_on_its_own_and_handed_back() {
+    let mut r = rig(vec![TestController::keyboard(), TestController::strip()]).await;
+    r.wait_state("connected", connected(2)).await;
+    r.solid("#102030").await;
+    expect_frame(&mut r.mock, 0, [0x10, 0x20, 0x30], 10).await;
+
+    // Light three LEDs: that controller shows only them, the other controller carries on.
+    let (s, b) = r.call(Method::POST, "/api/locate/rig:test-keyboard", Some(json!({"first": 2, "count": 3}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    expect_colours(&mut r.mock, 0, lit_2_to_4()).await;
+
+    // While it is lit, the effect changing does not disturb it: nothing is sent to that controller.
+    r.mock.drain_packets();
+    r.solid("#ff0000").await;
+    expect_frame(&mut r.mock, 1, [255, 0, 0], 3).await;
+    r.mock.drain_packets();
+    sleep(Duration::from_millis(300)).await;
+    while let Some(p) = r.mock.try_next_packet(UPDATELEDS, Duration::from_millis(5)).await {
+        assert_ne!(p.dev, 0, "the lit run must not be overwritten by the effect");
+    }
+
+    // Moving it sends a new run.
+    let (s, b) = r.call(Method::POST, "/api/locate/rig:test-keyboard", Some(json!({"first": 7, "count": 1, "mode": "direction"}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    let mut want = vec![[0, 0, 0]; 10];
+    want[7] = [255, 0, 0];
+    expect_colours(&mut r.mock, 0, want).await;
+
+    // Cancelling gives the device back to the effect straight away.
+    let (s, b) = r.call(Method::DELETE, "/api/locate/rig:test-keyboard", None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    expect_frame(&mut r.mock, 0, [255, 0, 0], 10).await;
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_lit_run_ends_by_itself() {
+    let mut r = rig(vec![TestController::keyboard()]).await;
+    r.wait_state("connected", connected(1)).await;
+    r.solid("#102030").await;
+    let (s, b) = r.call(Method::POST, "/api/locate/rig:test-keyboard", Some(json!({"first": 0, "count": 2, "seconds": 1}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    let mut want = vec![[0, 0, 0]; 10];
+    want[0] = [200, 200, 200];
+    want[1] = [200, 200, 200];
+    expect_colours(&mut r.mock, 0, want).await;
+    // About a second later the effect is back, without anybody asking.
+    expect_frame(&mut r.mock, 0, [0x10, 0x20, 0x30], 10).await;
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn locating_counts_leds_of_the_whole_device_even_when_it_is_split() {
+    let mut r = rig(vec![TestController::keyboard()]).await;
+    r.wait_state("connected", connected(1)).await;
+    let (s, b) = r.call(Method::PUT, "/api/splits/rig:test-keyboard", Some(parts_body())).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    r.wait_state("two parts", |s| device(s, "rig:test-keyboard~keys").is_some()).await;
+    r.solid("#102030").await;
+    expect_frame(&mut r.mock, 0, [0x10, 0x20, 0x30], 10).await;
+
+    // LEDs 2 to 4 are all in the first part and LED 4 is its last; 3 to 6 reach into the second.
+    let (s, b) = r.call(Method::POST, "/api/locate/rig:test-keyboard", Some(json!({"first": 3, "count": 4}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    let want: Vec<[u8; 3]> = (0..10).map(|i| if (3..7).contains(&i) { [200, 200, 200] } else { [0, 0, 0] }).collect();
+    expect_colours(&mut r.mock, 0, want).await;
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn locating_refuses_what_does_not_fit_in_plain_words() {
+    let r = rig(vec![TestController::keyboard()]).await;
+    r.wait_state("connected", connected(1)).await;
+    let post = |id: &'static str, body: Value| {
+        let r = &r;
+        async move { r.call(Method::POST, &format!("/api/locate/{id}"), Some(body)).await }
+    };
+    let (s, b) = post("rig:test-keyboard", json!({"first": 8, "count": 5})).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    assert!(b.contains("do not exist") && b.contains("10"), "{b}");
+    let (s, b) = post("rig:test-keyboard", json!({"first": 0, "count": 0})).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    let (s, b) = post("rig:test-keyboard", json!({"first": 0, "count": 1, "seconds": 9999})).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    let (s, b) = post("rig:test-keyboard", json!({"first": 0, "count": 1, "colour": "red"})).await;
+    assert!(s.is_client_error(), "unknown fields are refused: {s} {b}");
+    let (s, b) = post("rig:nothing-here", json!({"first": 0, "count": 1})).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{b}");
+    assert!(b.contains("is OpenRGB connected"), "{b}");
+    let (s, _) = r.call(Method::DELETE, "/api/locate/rig:nothing-here", None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_ring_can_be_turned_and_flipped() {
+    let r = rig(vec![TestController::keyboard()]).await;
+    r.wait_state("connected", connected(1)).await;
+    let ring = |top: u32, reverse: bool| json!({"parts": [{"name": "Fan", "first": 0, "count": 8, "shape": "ring", "top": top, "reverse": reverse}]});
+    let positions =
+        |s: &Value| s["devices"].as_array().unwrap().iter().find(|d| d["id"] == "rig:test-keyboard~fan").unwrap()["leds"].clone();
+
+    let (s, b) = r.call(Method::PUT, "/api/splits/rig:test-keyboard", Some(ring(0, false))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    let plain = positions(&r.wait_state("the ring", |s| device(s, "rig:test-keyboard~fan").is_some()).await);
+
+    // LED 3 at the top: it takes the place LED 0 had, and the rest follow round.
+    let (s, b) = r.call(Method::PUT, "/api/splits/rig:test-keyboard", Some(ring(3, false))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    let turned = positions(&r.wait_state("the turned ring", |s| positions(s) != plain).await);
+    assert_eq!(turned[3], plain[0]);
+    assert_eq!(turned[4], plain[1]);
+    assert_eq!(r.state()["splits"]["rig:test-keyboard"][0]["top"], 3, "the state tells the UI what was chosen");
+
+    // Counter-clockwise: the LED after the top is just left of it instead of just right.
+    let (s, b) = r.call(Method::PUT, "/api/splits/rig:test-keyboard", Some(ring(3, true))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    let flipped = positions(&r.wait_state("the flipped ring", |s| positions(s) != turned).await);
+    assert_eq!(flipped[3], plain[0]);
+    assert_eq!(flipped[4], plain[7]);
+
+    // Orientation is saved with the parts, and a top that is not one of the LEDs is refused.
+    assert!(r.daemon.app.persist.read(|c| c.splits["rig:test-keyboard"][0].reverse));
+    let (s, b) = r.call(Method::PUT, "/api/splits/rig:test-keyboard", Some(ring(8, false))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    assert!(b.contains("top LED must be one of them"), "{b}");
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn devices_are_put_back_in_their_previous_mode_when_the_daemon_stops() {
+    let mut r = rig(vec![TestController::keyboard(), TestController::strip()]).await;
+    r.wait_state("connected", connected(2)).await;
+    // The keyboard was in "Static", so OpenLumen switched it; the strip was already per-LED.
+    let custom = r.mock.next_packet(SETCUSTOMMODE).await;
+    assert_eq!(custom.dev, 0);
+    r.solid("#102030").await;
+    expect_frame(&mut r.mock, 0, [0x10, 0x20, 0x30], 10).await;
+    r.mock.drain_packets();
+
+    r.daemon.shutdown().await;
+
+    let back = r.mock.next_packet(UPDATEMODE).await;
+    assert_eq!(back.dev, 0, "the keyboard goes back");
+    assert_eq!(back.size as usize, back.payload.len());
+    assert_eq!(u32::from_le_bytes(back.payload[0..4].try_into().unwrap()), back.size, "the first field is the payload size");
+    assert_eq!(i32::from_le_bytes(back.payload[4..8].try_into().unwrap()), 1, "mode number 1");
+    assert_eq!(&back.payload[8..10], &[7, 0]);
+    assert_eq!(&back.payload[10..17], b"Static\0", "and it is the Static mode that is described");
+    assert!(
+        r.mock.try_next_packet(UPDATEMODE, Duration::from_millis(300)).await.is_none(),
+        "the strip was never switched, so nothing is put back"
+    );
+}
+
+#[tokio::test]
+async fn nothing_is_put_back_when_told_to_leave_the_lights() {
+    let mut r = rig_with(vec![TestController::keyboard()], |cfg| cfg.restore_on_exit = false).await;
+    r.wait_state("connected", connected(1)).await;
+    r.mock.next_packet(SETCUSTOMMODE).await;
+    r.daemon.shutdown().await;
+    assert!(r.mock.try_next_packet(UPDATEMODE, Duration::from_millis(300)).await.is_none(), "the setting switches it off");
+
+    // The --keep-lights flag does the same without touching the settings.
+    let mock = MockServer::start(MockConfig::new(5, vec![TestController::keyboard()])).await;
+    let mut mock = mock;
+    let cfg = Config {
+        listen: "127.0.0.1:0".into(),
+        backends: vec![BackendConfig::Openrgb { id: "rig".into(), host: "127.0.0.1".into(), port: mock.addr.port() }],
+        ..Config::default()
+    };
+    let daemon = Daemon::start(Persist::new(None, cfg), StartOptions { keep_lights: true, ..StartOptions::default() }).await.unwrap();
+    mock.next_packet(SETCUSTOMMODE).await;
+    daemon.shutdown().await;
+    assert!(mock.try_next_packet(UPDATEMODE, Duration::from_millis(300)).await.is_none());
+}
+
+#[tokio::test]
+async fn shutting_down_with_no_connection_is_quick_and_puts_nothing_back() {
+    // Nothing listens here, so the backend never connects and there is nothing to put back.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead = listener.local_addr().unwrap().port();
+    drop(listener);
+    let cfg = Config {
+        listen: "127.0.0.1:0".into(),
+        backends: vec![BackendConfig::Openrgb { id: "rig".into(), host: "127.0.0.1".into(), port: dead }],
+        ..Config::default()
+    };
+    let daemon = Daemon::start(Persist::new(None, cfg), StartOptions::default()).await.unwrap();
+    let began = Instant::now();
+    daemon.shutdown().await;
+    assert!(began.elapsed() < Duration::from_millis(1500), "took {:?}", began.elapsed());
+}
+
+#[tokio::test]
+async fn a_lit_run_keeps_going_while_the_parts_are_changed() {
+    // Stepping a ring's top LED saves the parts again each time; the run being shown must survive it.
+    let mut r = rig(vec![TestController::keyboard()]).await;
+    r.wait_state("connected", connected(1)).await;
+    r.solid("#102030").await;
+    expect_frame(&mut r.mock, 0, [0x10, 0x20, 0x30], 10).await;
+    let (s, b) = r.call(Method::POST, "/api/locate/rig:test-keyboard", Some(json!({"first": 2, "count": 3}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    expect_colours(&mut r.mock, 0, lit_2_to_4()).await;
+
+    let ring = |top: u32| json!({"parts": [{"name": "Fan", "first": 0, "count": 8, "shape": "ring", "top": top}]});
+    for top in [1, 2] {
+        r.mock.drain_packets();
+        let (s, b) = r.call(Method::PUT, "/api/splits/rig:test-keyboard", Some(ring(top))).await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+        r.wait_state("the ring", |st| device(st, "rig:test-keyboard~fan").is_some()).await;
+        // The controller is shown the lit run again, and never the effect's colour, in between.
+        loop {
+            let p = r.mock.try_next_packet(UPDATELEDS, Duration::from_secs(3)).await.expect("the lit run is sent again");
+            assert_ne!(colors_of(&p), vec![[0x10, 0x20, 0x30]; 10], "the effect must not take over");
+            if colors_of(&p) == lit_2_to_4() {
+                break;
+            }
+        }
+    }
     r.daemon.shutdown().await;
 }

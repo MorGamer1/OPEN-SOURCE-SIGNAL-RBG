@@ -88,9 +88,15 @@ One task per connection (`backends/openrgb.rs`):
    one point per LED, whatever the server sent.
 3. Give each device a stable id, `<connection>:<slug of the name>` (serial, location or
    index is added if two devices share a name), and register it with the hub.
-4. If a device's active mode does not take per-LED colours, send `SETCUSTOMMODE` so the server switches it to its Direct/Custom mode.
-5. Stream frames as described above. When the server reports that its device list changed,
-   read it again, keeping the placement of devices that are still there.
+4. If a device's active mode does not take per-LED colours, remember that mode (once per run) and
+   send `SETCUSTOMMODE` so the server switches it to its Direct/Custom mode. At shutdown the
+   daemon sends each remembered mode back with `UPDATEMODE` (`Manager::restore_all`, 2 s limit) and
+   the backend stops sending colours, so nothing can switch the device again.
+5. Stream frames as described above. A person can ask for a run of one controller's LEDs to be
+   shown on its own (`Control::Locate`, from `POST /api/locate/{id}`): that controller then sends
+   the lit run instead of the effect, for a limited time, while the effect keeps rendering
+   underneath. This is how the setup tools in the UI work.
+   When the server reports that its device list changed, read it again, keeping the placement of devices that are still there.
 6. If anything fails, drop the devices of this connection, report the reason, and retry with
    a backoff from 0.5 s to 10 s. A session that lasted at least 10 s resets the backoff.
 

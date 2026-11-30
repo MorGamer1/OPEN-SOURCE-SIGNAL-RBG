@@ -99,6 +99,21 @@ pub struct PartConfig {
     pub count: u32,
     #[serde(default)]
     pub shape: PartShape,
+    /// Rings only: which LED of the part, counted from 0 along the chain, sits at the top of the
+    /// ring (12 o'clock) as you look at it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub top: u32,
+    /// Rings only: the chain runs counter-clockwise from the top, as seen from the front.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reverse: bool,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 pub const MAX_PARTS: usize = 64;
@@ -162,7 +177,10 @@ pub fn validate_parts(parts: &[PartConfig], leds: usize) -> Result<Vec<PartConfi
         if !seen.insert(crate::backends::layout::slug(name)) {
             return Err(format!("two parts are called \"{name}\" (or names that differ only in punctuation); give each its own name"));
         }
-        out.push(PartConfig { name: name.to_string(), first: p.first, count: p.count, shape: p.shape });
+        if p.top >= p.count {
+            return Err(format!("part \"{name}\" has {} LEDs, so its top LED must be one of them", p.count));
+        }
+        out.push(PartConfig { name: name.to_string(), first: p.first, count: p.count, shape: p.shape, top: p.top, reverse: p.reverse });
     }
     let mut spans: Vec<&PartConfig> = out.iter().collect();
     spans.sort_by_key(|p| p.first);
@@ -184,6 +202,8 @@ pub struct Config {
     pub fps: u32,
     /// Maximum update rate per device; slow buses simply skip frames.
     pub device_fps: u32,
+    /// When OpenLumen stops, put each device back in the mode it was in before OpenLumen took over.
+    pub restore_on_exit: bool,
     pub brightness: f32,
     pub gamma: f32,
     pub backends: Vec<BackendConfig>,
@@ -204,6 +224,7 @@ impl Default for Config {
             allowed_origins: vec!["http://localhost:5173".into(), "http://127.0.0.1:5173".into()],
             fps: 60,
             device_fps: 30,
+            restore_on_exit: true,
             brightness: 1.0,
             gamma: 1.0,
             backends: vec![BackendConfig::Openrgb { id: "openrgb".into(), host: default_host(), port: default_port() }],
@@ -320,7 +341,7 @@ mod tests {
     }
 
     fn part(name: &str, first: u32, count: u32) -> PartConfig {
-        PartConfig { name: name.into(), first, count, shape: PartShape::Strip }
+        PartConfig { name: name.into(), first, count, shape: PartShape::Strip, top: 0, reverse: false }
     }
 
     #[test]
@@ -340,13 +361,38 @@ mod tests {
     }
 
     #[test]
+    fn a_rings_top_must_be_one_of_its_leds() {
+        let ring = |top: u32, reverse: bool| PartConfig { name: "Fan".into(), first: 0, count: 10, shape: PartShape::Ring, top, reverse };
+        let ok = validate_parts(&[ring(9, true)], 60).unwrap();
+        assert_eq!((ok[0].top, ok[0].reverse), (9, true), "the orientation is kept");
+        assert!(validate_parts(&[ring(10, false)], 60).unwrap_err().contains("top LED must be one of them"));
+    }
+
+    #[test]
+    fn orientation_is_only_written_when_it_is_not_the_default() {
+        let plain = serde_json::to_value(part("A", 0, 4)).unwrap();
+        assert_eq!(plain, serde_json::json!({"name": "A", "first": 0, "count": 4, "shape": "strip"}));
+        let turned = PartConfig { name: "R".into(), first: 0, count: 8, shape: PartShape::Ring, top: 3, reverse: true };
+        let json = serde_json::to_value(&turned).unwrap();
+        assert_eq!(json["top"], 3);
+        assert_eq!(json["reverse"], true);
+        let back: PartConfig = serde_json::from_value(json).unwrap();
+        assert_eq!(back, turned);
+        let old: PartConfig = serde_json::from_str(r#"{"name":"A","first":0,"count":4}"#).unwrap();
+        assert_eq!((old.top, old.reverse), (0, false), "settings from before orientation still load");
+    }
+
+    #[test]
     fn splits_round_trip_through_the_settings_file() {
         let dir = std::env::temp_dir().join(format!("openlumen-splits-{}", std::process::id()));
         let path = dir.join("config.json");
         let mut cfg = Config::default();
         cfg.splits.insert(
             "openrgb:board".into(),
-            vec![PartConfig { name: "Fan".into(), first: 0, count: 16, shape: PartShape::Ring }, part("Strip", 16, 30)],
+            vec![
+                PartConfig { name: "Fan".into(), first: 0, count: 16, shape: PartShape::Ring, top: 0, reverse: false },
+                part("Strip", 16, 30),
+            ],
         );
         cfg.save(&path).unwrap();
         let back = Config::load(&path).unwrap();

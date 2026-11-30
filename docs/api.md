@@ -20,6 +20,8 @@ The web UI uses nothing but this API, so anything the UI can do, a script can do
 | `PATCH /api/settings` | Master brightness, gamma, frame rates |
 | `PATCH /api/devices/{id}` | Move, resize, switch on/off, dim one device |
 | `PUT /api/splits/{id}` | Split a device into parts (fans, strips), or put it back together |
+| `POST /api/locate/{id}` | Light a run of a device's LEDs and turn the rest of it off, to see where they are |
+| `DELETE /api/locate/{id}` | Hand the device back to the effect |
 | `PUT /api/presets/{name}` | Save the current look under a name |
 | `POST /api/presets/{name}/apply` | Apply a saved look |
 | `DELETE /api/presets/{name}` | Delete a saved look |
@@ -99,6 +101,10 @@ percent-encode it (`%3A`).
 | `layouts` | Saved arrangements: `name`, how many `devices` it positions and how many `parts` it splits devices into. |
 | `splits` | Devices that are split into parts, keyed by the id of the device that is split. Each value is the list of parts as it was sent. |
 | `settings.device_fps` | Most updates per second any one device receives, 1 to 120. |
+
+The settings file also has `restore_on_exit` (default `true`): when the daemon stops it asks OpenRGB
+to put each device it had switched to per-LED mode back in the mode it was in before. It is not
+part of the API; `--keep-lights` on the command line overrides it for one run.
 | `backends[].state` | `connecting`, `connected` or `error`. `message` explains an error. `address` is `null` for virtual devices. |
 
 An LED reads the canvas at
@@ -163,6 +169,13 @@ curl -X PUT localhost:7878/api/splits/openrgb:msi-mystic-light -H 'content-type:
            {"name": "Strip", "first": 16, "count": 30, "shape": "strip"}]}'
 ```
 
+A ring can also say how it hangs, with two optional fields: `"top": 3` (which LED of the part,
+counted from 0 along the chain, is at 12 o'clock as you look at the fan; default 0) and
+`"reverse": true` (the chain runs counter-clockwise from there; default clockwise). They only change
+where the part's LEDs are drawn on the canvas, so that the picture matches the real fan. Both are
+left out of the saved settings when they have their default value, and `top` must be one of the
+part's LEDs.
+
 `{id}` is the `controller.id` of a device. `first` counts from 0 in the order the device lists
 its LEDs (the UI shows them numbered from 1, both ends counting: `Fan 1, 1, 16` is `first` 0,
 `count` 16); `shape` is `strip` (a row, the default) or `ring` (a circle). Each part becomes a device
@@ -178,6 +191,29 @@ parts). `404` if there is no such device. An empty list puts the device back tog
 are saved in the settings file (`splits`) and applied again whenever the device appears; saved
 parts that no longer fit the device (say its LED count changed) are ignored, and the device is
 shown whole.
+
+### Finding LEDs
+
+```sh
+curl -X POST localhost:7878/api/locate/openrgb:msi-mystic-light -H 'content-type: application/json' \
+     -d '{"first": 60, "count": 12, "mode": "range", "seconds": 20}'
+curl -X DELETE localhost:7878/api/locate/openrgb:msi-mystic-light
+```
+
+Lights LEDs `first` to `first + count - 1` of the device with that `controller.id` and turns every
+other LED of that device off, so a person can see which physical fan, cooler or strip a range is.
+The numbers count LEDs of the whole device from 0, whatever its parts are, and it works the same
+for a device that is split. The effect keeps running underneath and takes over again when the
+request is cancelled (`DELETE`) or runs out: `seconds` (1 to 120, default 20) is how long it stays
+lit unless asked again, so a closed browser tab can never leave the lights stuck. Sending it again
+moves or extends the run. Changing the device's parts while it is lit does not end it.
+
+`mode` is `range` (the default: every LED of the run white) or `direction`: the first LED red, the
+second green, the third blue and the rest faint white, which shows where a ring starts and which way
+it runs. A run of up to 8 LEDs is bright; a longer run is dimmer, because a lighting header can only
+feed so much current. `400` with a reason if the run is empty or runs past the last LED, `404` if
+there is no connected device with that id. The web UI uses this for its **Find where each part
+starts and ends** and **Rings: top and direction** tools.
 
 ### Presets and layouts
 

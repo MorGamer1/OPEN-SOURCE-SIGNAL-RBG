@@ -98,3 +98,27 @@ async fn our_update_packets_match_the_independent_client_apart_from_the_size_fie
         "single LED packets are identical"
     );
 }
+
+#[tokio::test]
+async fn our_update_mode_packet_matches_the_independent_client_apart_from_the_size_field() {
+    let mut srv = MockServer::start(MockConfig::new(5, vec![TestController::keyboard()])).await;
+    let theirs = openrgb::OpenRGB::connect_to(("127.0.0.1", srv.addr.port())).await.expect("connect");
+    let mut their_controller = theirs.get_controller(0).await.unwrap();
+    // The same device as we read it at protocol 3, the version that library speaks.
+    let mut ours = lumen_openrgb::parse_controller(0, &TestController::keyboard().serialize(3), 3).unwrap();
+
+    // Mode 0 ("Direct") carries speed, brightness and the per-LED flag, so their library keeps those.
+    // It writes the colour limits as 0 when a mode has no colour flag, where the device said 1;
+    // the same bytes with that one number changed are what we compare.
+    ours.modes[0].colors_max = 0;
+    theirs.update_mode(0, 0, their_controller.modes.swap_remove(0)).await.unwrap();
+    let their = srv.next_packet(1101).await;
+    let mine = proto::encode_update_mode(0, 0, &ours.modes[0], 3);
+    let payload = &mine[proto::HEADER_LEN..];
+
+    assert_eq!(their.size as usize, payload.len(), "same header size");
+    let (their_field, their_rest) = split_size_field(&their);
+    assert_eq!(their_rest, &payload[4..], "same mode index, name, numbers and colours");
+    assert_eq!(payload[0..4], (payload.len() as u32).to_le_bytes(), "ours: full payload size, as OpenRGB's client");
+    assert_eq!(their_field as usize, payload.len() - 4, "theirs: size minus the size field (legacy)");
+}
