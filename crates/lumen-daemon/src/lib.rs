@@ -17,5 +17,6 @@ pub mod engine;
 pub mod guard;
 pub mod hub;
 pub mod persist;
+pub mod pictures;
 pub mod preview;
 pub mod probe;

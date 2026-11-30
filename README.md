@@ -28,8 +28,8 @@ Version 0.1. What is solid, and what is not:
 
 | | |
 |---|---|
-| Built in | Rust daemon, OpenRGB client, 6 effects, web UI, REST + WebSocket API |
-| Tested | 120 Rust tests, 29 web unit tests, a 22-check browser test against the real daemon |
+| Built in | Rust daemon, OpenRGB client, 7 effects (one shows your own pictures), web UI, REST + WebSocket API |
+| Tested | 214 Rust tests, 57 web unit tests, browser walk-throughs against the real daemon and a pretend OpenRGB |
 | **Not tested** | A real OpenRGB server and real hardware. The OpenRGB client was written from OpenRGB's published protocol and checked against a mock server written for this project. |
 | **Not tested** | Windows and macOS. Everything was built and run on Linux. The code has no Linux-only parts, but nobody has tried yet. |
 | Not built yet | Running SignalRGB-style HTML "lightscript" effects, talking to USB devices directly, login (see [Roadmap](#roadmap)) |
@@ -161,6 +161,28 @@ In the left column, **Presets** saves the current look (the effect with all its 
 master brightness and gamma) under a name, and **Layouts** saves where every device sits on the
 plot, which are lit, and how devices are split into parts. Click a saved name to apply it; Delete
 asks twice. Saving under a name that exists replaces it.
+
+### Pictures and animated GIFs
+
+Choose the **Picture** effect, then **Upload a picture** in its settings (PNG, JPEG, GIF, WebP,
+whatever your browser can show). The lights then show the part of the picture that sits under each
+LED on the plot. Settings:
+
+- **Fit**: *cover* fills the canvas and crops the picture, *contain* shows all of it with dark
+  bars, *stretch* squashes it to the canvas.
+- **Zoom**, **Move Left / Right**, **Move Up / Down**: pick which part of the picture the lights see.
+- **Scroll Left / Right**, **Scroll Up / Down**: let the picture drift, in percent of the picture
+  per second. Scrolling repeats the picture so it never runs out. **Repeat the picture** does the
+  same without scrolling.
+- **Animation Speed**: for an animated GIF, in percent of normal speed (0 holds the first frame).
+
+Your browser reads the file and shrinks it first (a still to at most 800 pixels on its longest
+side, an animation to 480 and at most 120 frames), then sends plain pixels to the daemon, which keeps
+them in the `images` folder next to the settings file. So the picture keeps playing with no
+browser open, and it is still there after a restart. Nothing leaves your computer. A browser
+without animated-GIF support (the page tells you) uses only the first frame. Uploading a file under
+a name that exists gives it a new name instead of replacing the old one; **Delete** asks twice.
+Limits: 24 pictures, 24 MB each, 160 MB together.
 
 ## Using it
 

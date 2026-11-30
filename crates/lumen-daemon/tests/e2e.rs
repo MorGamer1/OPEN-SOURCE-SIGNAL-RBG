@@ -1161,3 +1161,188 @@ async fn a_lit_run_keeps_going_while_the_parts_are_changed() {
     }
     r.daemon.shutdown().await;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Pictures
+// ---------------------------------------------------------------------------------------------
+
+impl Rig {
+    /// Like `call`, with raw bytes as the body.
+    async fn call_bytes(&self, method: Method, path: &str, body: Vec<u8>) -> (StatusCode, String) {
+        let req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", self.daemon.addr.to_string())
+            .header("content-type", "application/octet-stream")
+            .body(Body::from(body))
+            .unwrap();
+        let resp = self.router.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    async fn show_picture(&self, name: &str) {
+        let (s, b) = self.call(Method::PUT, "/api/effect", Some(json!({"id": "image", "params": {"image": name}}))).await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    }
+}
+
+#[tokio::test]
+async fn an_uploaded_picture_can_be_shown_replaced_and_deleted() {
+    let mut r = rig(vec![TestController::strip()]).await;
+    r.wait_state("connected", connected(1)).await;
+
+    // A 1 x 1 picture covers the whole canvas, so every LED gets its colour.
+    let (s, b) = r.call_bytes(Method::PUT, "/api/images/Sky?width=1&height=1", vec![0x10, 0x20, 0x30]).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    let state = r.state();
+    assert_eq!(state["images"], json!([{"name": "Sky", "width": 1, "height": 1, "frames": 1, "bytes": 3}]));
+
+    r.show_picture("Sky").await;
+    assert_eq!(r.state()["effect"]["id"], "image");
+    expect_frame(&mut r.mock, 0, [0x10, 0x20, 0x30], 3).await;
+
+    // The same name with other pixels replaces it, and the lights follow without any other change.
+    let (s, b) = r.call_bytes(Method::PUT, "/api/images/Sky?width=1&height=1", vec![200, 100, 50]).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    expect_frame(&mut r.mock, 0, [200, 100, 50], 3).await;
+    assert_eq!(r.state()["images"].as_array().unwrap().len(), 1);
+
+    // Deleting it leaves the effect with nothing to show: dark.
+    let (s, b) = r.call(Method::DELETE, "/api/images/Sky", None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    assert!(r.state()["images"].as_array().unwrap().is_empty());
+    expect_frame(&mut r.mock, 0, [0, 0, 0], 3).await;
+    let (s, b) = r.call(Method::DELETE, "/api/images/Sky", None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{b}");
+    assert!(b.contains("no picture 'Sky'"), "{b}");
+
+    // Choosing a picture that does not exist (yet) is accepted: it can be uploaded afterwards.
+    r.show_picture("Later").await;
+    let (s, _) = r.call_bytes(Method::PUT, "/api/images/Later?width=1&height=1", vec![1, 2, 3]).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    expect_frame(&mut r.mock, 0, [1, 2, 3], 3).await;
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_animated_picture_cycles_through_its_frames() {
+    let mut r = rig(vec![TestController::strip()]).await;
+    r.wait_state("connected", connected(1)).await;
+    // Red for 100 ms, then blue for 100 ms, as one upload.
+    let (s, b) = r.call_bytes(Method::PUT, "/api/images/Blink?width=1&height=1&delays=100,100", vec![255, 0, 0, 0, 0, 255]).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    assert_eq!(r.state()["images"][0]["frames"], 2);
+    r.show_picture("Blink").await;
+    expect_frame(&mut r.mock, 0, [255, 0, 0], 3).await;
+    expect_frame(&mut r.mock, 0, [0, 0, 255], 3).await;
+    expect_frame(&mut r.mock, 0, [255, 0, 0], 3).await;
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn bad_uploads_are_refused_in_plain_words_and_keep_nothing() {
+    let r = rig(vec![TestController::strip()]).await;
+    r.wait_state("connected", connected(1)).await;
+    let put = |path: &'static str, body: Vec<u8>| {
+        let r = &r;
+        async move { r.call_bytes(Method::PUT, path, body).await }
+    };
+
+    let (s, b) = put("/api/images/A?width=2&height=2", vec![0; 5]).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    assert!(b.contains("12 expected"), "{b}");
+    let (s, b) = put("/api/images/A?width=0&height=1", vec![]).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    let (s, b) = put("/api/images/%20%20?width=1&height=1", vec![0; 3]).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    assert!(b.contains("1 to 40 characters"), "{b}");
+    let (s, b) = put("/api/images/A?width=1&height=1&delays=fast", vec![0; 3]).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    assert!(b.contains("separated by commas"), "{b}");
+    let (s, b) = put("/api/images/A?width=1&height=1&delays=10,10", vec![0; 3]).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "two delays need two frames: {b}");
+    let (s, _) = put("/api/images/A?width=1", vec![0; 3]).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "a missing height");
+    let (s, _) = put("/api/images/A?width=1&height=1&colour=red", vec![0; 3]).await;
+    assert!(s.is_client_error(), "unknown query field: {s}");
+    assert!(r.state()["images"].as_array().unwrap().is_empty(), "nothing was kept");
+
+    // A picture over the size limit is refused as too large, whatever its claimed size.
+    let (s, b) = put("/api/images/Huge?width=2000&height=2000&delays=1,1,1", vec![]).await;
+    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE, "{b}");
+    assert!(b.contains("smaller picture"), "{b}");
+    let (s, _) = put("/api/images/Huge?width=1&height=1", vec![0; 25 * 1024 * 1024]).await;
+    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE, "a body past the limit is not even read");
+
+    // The 25th picture is refused; replacing one of the 24 is fine.
+    for i in 0..24 {
+        let (s, b) = put_name(&r, &format!("p{i}")).await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    }
+    let (s, b) = put_name(&r, "one too many").await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert!(b.contains("at most 24"), "{b}");
+    let (s, _) = put_name(&r, "p3").await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    r.daemon.shutdown().await;
+}
+
+async fn put_name(r: &Rig, name: &str) -> (StatusCode, String) {
+    let encoded = name.replace(' ', "%20");
+    r.call_bytes(Method::PUT, &format!("/api/images/{encoded}?width=1&height=1"), vec![1, 2, 3]).await
+}
+
+#[tokio::test]
+async fn pictures_survive_a_restart_when_settings_are_saved() {
+    let dir = std::env::temp_dir().join(format!("openlumen-e2e-pictures-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let config = dir.join("config.json");
+    let start = |mock_port: u16| {
+        let cfg = Config {
+            listen: "127.0.0.1:0".into(),
+            fps: 60,
+            device_fps: 60,
+            backends: vec![BackendConfig::Openrgb { id: "rig".into(), host: "127.0.0.1".into(), port: mock_port }],
+            ..Config::default()
+        };
+        let persist = Persist::new(Some(config.clone()), cfg);
+        async move { Daemon::start(persist, StartOptions::default()).await.expect("daemon starts") }
+    };
+    let mut mock = MockServer::start(MockConfig::new(5, vec![TestController::strip()])).await;
+
+    let daemon = start(mock.addr.port()).await;
+    let router = api::router(daemon.app.clone(), Guard::new(&daemon.addr, &[]), None);
+    let req = Request::builder()
+        .method(Method::PUT)
+        .uri("/api/images/Keep%20me?width=1&height=1")
+        .header("host", daemon.addr.to_string())
+        .body(Body::from(vec![7u8, 8, 9]))
+        .unwrap();
+    assert_eq!(router.clone().oneshot(req).await.unwrap().status(), StatusCode::NO_CONTENT);
+    assert!(std::fs::read_dir(dir.join("images")).unwrap().flatten().any(|f| f.path().extension().is_some_and(|e| e == "olpic")));
+    daemon.shutdown().await;
+
+    // A new daemon on the same settings has the picture, and a saved picture effect shows it.
+    let daemon = start(mock.addr.port()).await;
+    let state: Value = serde_json::from_str(&api::state_json(&daemon.app)).unwrap();
+    assert_eq!(state["images"][0]["name"], "Keep me");
+    assert_eq!(daemon.app.pictures.library().list().len(), 1);
+    daemon.shutdown().await;
+    mock.drain_packets();
+
+    // Deleting removes the file too.
+    let daemon = start(mock.addr.port()).await;
+    let router = api::router(daemon.app.clone(), Guard::new(&daemon.addr, &[]), None);
+    let req = Request::builder()
+        .method(Method::DELETE)
+        .uri("/api/images/Keep%20me")
+        .header("host", daemon.addr.to_string())
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(router.oneshot(req).await.unwrap().status(), StatusCode::NO_CONTENT);
+    assert_eq!(std::fs::read_dir(dir.join("images")).unwrap().flatten().count(), 0);
+    daemon.shutdown().await;
+    std::fs::remove_dir_all(&dir).unwrap();
+}

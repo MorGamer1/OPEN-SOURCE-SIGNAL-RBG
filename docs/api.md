@@ -20,6 +20,7 @@ The web UI uses nothing but this API, so anything the UI can do, a script can do
 | `PATCH /api/settings` | Master brightness, gamma, frame rates |
 | `PATCH /api/devices/{id}` | Move, resize, switch on/off, dim one device |
 | `PUT /api/splits/{id}` | Split a device into parts (fans, strips), or put it back together |
+| `PUT /api/images/{name}` | Keep a picture for the `image` effect (raw RGB pixels in the body). `DELETE` removes it |
 | `POST /api/locate/{id}` | Light a run of a device's LEDs and turn the rest of it off, to see where they are |
 | `DELETE /api/locate/{id}` | Hand the device back to the effect |
 | `PUT /api/presets/{name}` | Save the current look under a name |
@@ -76,6 +77,7 @@ percent-encode it (`%3A`).
   "splits": {},
   "presets": [{ "name": "Night mode", "effect": "plasma", "brightness": 0.4, "gamma": 1.5 }],
   "layouts": [{ "name": "Desk", "devices": 5, "parts": 0 }],
+  "images": [{ "name": "Sunset", "width": 640, "height": 400, "frames": 1, "bytes": 768000 }],
   "settings": { "device_fps": 30 },
   "backends": [
     { "id": "openrgb", "kind": "openrgb", "state": "connected", "message": "", "devices": 3, "address": "127.0.0.1:6742" }
@@ -114,7 +116,10 @@ Positions are clamped to `-1000..1000` and `scale` to `0.25..60`.
 ## Effects
 
 `GET /api/effects` returns `[{ "id", "name", "description", "specs": [...] }]` for every
-built-in effect: `solid`, `color_cycle`, `rainbow_wave`, `plasma`, `breathing`, `gradient`.
+built-in effect: `solid`, `color_cycle`, `rainbow_wave`, `plasma`, `breathing`, `gradient`, `image`.
+The `image` effect shows an uploaded picture; see [Pictures](#pictures). Its `image` parameter has the
+type `image` (the name of a picture, `""` for none) and is accepted even if no picture of that name
+exists yet.
 
 ```sh
 curl -X PUT localhost:7878/api/effect -H 'content-type: application/json' \
@@ -214,6 +219,31 @@ it runs. A run of up to 8 LEDs is bright; a longer run is dimmer, because a ligh
 feed so much current. `400` with a reason if the run is empty or runs past the last LED, `404` if
 there is no connected device with that id. The web UI uses this for its **Find where each part
 starts and ends** and **Rings: top and direction** tools.
+
+### Pictures
+
+```sh
+# a 2 x 1 picture: one red pixel, one blue pixel
+printf '\xff\x00\x00\x00\x00\xff' | curl -X PUT 'localhost:7878/api/images/Two%20pixels?width=2&height=1' \
+     -H 'content-type: application/octet-stream' --data-binary @-
+curl -X PUT localhost:7878/api/effect -H 'content-type: application/json' \
+     -d '{"id": "image", "params": {"image": "Two pixels", "fit": "stretch"}}'
+curl -X DELETE 'localhost:7878/api/images/Two%20pixels'
+```
+
+The body is the pixels as plain RGB, 3 bytes each, row by row, frame after frame. The daemon
+reads no image formats: the web UI decodes the file in the browser, shrinks it and sends these
+pixels, so any format the browser can show works. `width` and `height` are of one frame. An
+animation passes `delays=100,100,...`, one number of milliseconds per frame (kept between 20 ms and
+10 s); leaving it out means a still picture of one frame.
+
+Names are 1 to 40 characters, trimmed. Sending a name that exists replaces that picture, and the
+effect follows on its next frame. Pictures are written to an `images` folder next to the settings
+file and loaded again at start (with `--no-save` they live in memory only). `400` with a reason
+if the pixels do not match `width` x `height` x frames, the name or `delays` is wrong, or a side
+is over 2048 pixels or there are over 300 frames; `413` if one picture would need over 24 MB of
+memory (also for a body past that size); `409` if 24 pictures are kept already or all of them
+together would pass 160 MB. `DELETE` answers `404` for a name that does not exist.
 
 ### Presets and layouts
 

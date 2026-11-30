@@ -1,12 +1,13 @@
 import { useRef, useState } from 'react';
 import { api } from '../api/client';
-import type { EffectState, ParamSpec, ParamValue } from '../api/types';
+import type { EffectState, ImageInfo, ParamSpec, ParamValue } from '../api/types';
 import { describeError, useToast } from '../state/toasts';
 import { useHeldValue } from '../state/useHeldValue';
 import { useThrottled } from '../state/useThrottled';
+import { PictureControl } from './PictureControl';
 import { Fader, PanelTitle, Switch } from './ui';
 
-export function EffectPanel({ effect }: { effect: EffectState }) {
+export function EffectPanel({ effect, images }: { effect: EffectState; images: ImageInfo[] }) {
   const toast = useToast();
 
   // Parameters changed within one throttle window travel together, so a quick hop between two
@@ -43,14 +44,30 @@ export function EffectPanel({ effect }: { effect: EffectState }) {
       <div className="grid gap-4 px-4 pt-1">
         {effect.specs.length === 0 && <p className="text-muted">This effect has no settings.</p>}
         {effect.specs.map((spec) => (
-          <ParamControl key={`${effect.id}:${spec.property}`} spec={spec} value={effect.values[spec.property]} onChange={(v) => change(spec.property, v)} />
+          <ParamControl
+            key={`${effect.id}:${spec.property}`}
+            spec={spec}
+            value={effect.values[spec.property]}
+            images={images}
+            onChange={(v) => change(spec.property, v)}
+          />
         ))}
       </div>
     </section>
   );
 }
 
-function ParamControl({ spec, value, onChange }: { spec: ParamSpec; value: ParamValue | undefined; onChange: (value: ParamValue) => void }) {
+function ParamControl({
+  spec,
+  value,
+  images,
+  onChange,
+}: {
+  spec: ParamSpec;
+  value: ParamValue | undefined;
+  images: ImageInfo[];
+  onChange: (value: ParamValue) => void;
+}) {
   switch (spec.type) {
     case 'number':
     case 'hue':
@@ -61,6 +78,8 @@ function ParamControl({ spec, value, onChange }: { spec: ParamSpec; value: Param
       return <ColorControl spec={spec} value={typeof value === 'string' ? value : spec.default} onChange={onChange} />;
     case 'list':
       return <ListControl spec={spec} value={typeof value === 'string' ? value : spec.default} onChange={onChange} />;
+    case 'image':
+      return <PictureControl spec={spec} value={typeof value === 'string' ? value : spec.default} images={images} onChange={onChange} />;
     case 'textfield':
       return <TextControl spec={spec} value={typeof value === 'string' ? value : spec.default} onChange={onChange} />;
   }

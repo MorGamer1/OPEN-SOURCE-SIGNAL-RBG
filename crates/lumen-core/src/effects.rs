@@ -16,6 +16,8 @@ use std::f32::consts::TAU;
 
 use crate::canvas::Canvas;
 use crate::color::Rgb;
+use crate::image_fx;
+use crate::images::Assets;
 use crate::params::{ParamSet, ParamSpec};
 
 #[derive(Clone, Copy, Debug)]
@@ -53,7 +55,8 @@ pub struct EffectDef {
     pub name: &'static str,
     pub description: &'static str,
     pub specs: fn() -> Vec<ParamSpec>,
-    pub create: fn() -> Box<dyn Effect>,
+    /// Makes a fresh effect. `assets` is what the effect may use besides its parameters.
+    pub create: fn(&Assets) -> Box<dyn Effect>,
 }
 
 pub static REGISTRY: &[EffectDef] = &[
@@ -62,7 +65,7 @@ pub static REGISTRY: &[EffectDef] = &[
         name: "Solid Color",
         description: "One colour on every device.",
         specs: || vec![ParamSpec::color("color", "Color", "#ff5a1f")],
-        create: || Box::<Solid>::default(),
+        create: |_| Box::<Solid>::default(),
     },
     EffectDef {
         id: "color_cycle",
@@ -74,7 +77,7 @@ pub static REGISTRY: &[EffectDef] = &[
                 ParamSpec::number("saturation", "Saturation", 0.0, 100.0, 100.0),
             ]
         },
-        create: || Box::<ColorCycle>::default(),
+        create: |_| Box::<ColorCycle>::default(),
     },
     EffectDef {
         id: "rainbow_wave",
@@ -88,7 +91,7 @@ pub static REGISTRY: &[EffectDef] = &[
                 ParamSpec::number("saturation", "Saturation", 0.0, 100.0, 100.0),
             ]
         },
-        create: || Box::<RainbowWave>::default(),
+        create: |_| Box::<RainbowWave>::default(),
     },
     EffectDef {
         id: "plasma",
@@ -102,7 +105,7 @@ pub static REGISTRY: &[EffectDef] = &[
                 ParamSpec::hue("hue_b", "Hue B", 330.0),
             ]
         },
-        create: || Box::<Plasma>::default(),
+        create: |_| Box::<Plasma>::default(),
     },
     EffectDef {
         id: "breathing",
@@ -115,7 +118,7 @@ pub static REGISTRY: &[EffectDef] = &[
                 ParamSpec::number("floor", "Minimum Brightness", 0.0, 100.0, 5.0),
             ]
         },
-        create: || Box::<Breathing>::default(),
+        create: |_| Box::<Breathing>::default(),
     },
     EffectDef {
         id: "gradient",
@@ -129,7 +132,14 @@ pub static REGISTRY: &[EffectDef] = &[
                 ParamSpec::number("speed", "Drift Speed", 0.0, 10.0, 2.0),
             ]
         },
-        create: || Box::<Gradient>::default(),
+        create: |_| Box::<Gradient>::default(),
+    },
+    EffectDef {
+        id: "image",
+        name: "Picture",
+        description: "A picture or animated GIF you upload, fitted to the canvas. It can zoom, move and scroll.",
+        specs: image_fx::specs,
+        create: |assets| Box::new(image_fx::ImageFx::new(assets.clone())),
     },
 ];
 
@@ -287,7 +297,7 @@ mod tests {
     fn run(id: &str, frames: usize) -> (Box<dyn Effect>, ParamSet) {
         let def = find(id).unwrap();
         let params = ParamSet::new((def.specs)());
-        let mut fx = (def.create)();
+        let mut fx = (def.create)(&Assets::default());
         fx.update(&ctx(0.0), &params);
         for _ in 0..frames {
             fx.update(&ctx(DT), &params);
@@ -309,6 +319,10 @@ mod tests {
     #[test]
     fn every_effect_renders_and_is_not_blank() {
         for def in REGISTRY {
+            // The picture effect has nothing to show until a picture is chosen (see `image_fx`).
+            if def.id == "image" {
+                continue;
+            }
             let c = canvas_after(def.id, 100);
             let first = c.pixels()[0];
             let varied = c.pixels().iter().any(|p| *p != first);
@@ -357,7 +371,7 @@ mod tests {
         // frame's worth.
         let def = find("color_cycle").unwrap();
         let mut params = ParamSet::new((def.specs)());
-        let mut fx = (def.create)();
+        let mut fx = (def.create)(&Assets::default());
         for _ in 0..3600 {
             fx.update(&ctx(DT), &params);
         }
@@ -388,8 +402,8 @@ mod tests {
     fn plasma_wrap_is_seamless() {
         let def = find("plasma").unwrap();
         let params = ParamSet::new((def.specs)());
-        let mut a = (def.create)();
-        let mut b = (def.create)();
+        let mut a = (def.create)(&Assets::default());
+        let mut b = (def.create)(&Assets::default());
         a.update(&ctx(0.0), &params);
         b.update(&ctx(0.0), &params);
         // `a` runs exactly one wrap period (20π / (speed 3 * 0.5) seconds) ahead of `b`.

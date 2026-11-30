@@ -102,6 +102,16 @@ One task per connection (`backends/openrgb.rs`):
 
 Several connections run side by side and know nothing about each other.
 
+### Pictures
+
+The picture effect (`lumen-core/src/image_fx.rs`) reads from an `ImageLibrary` held in an `Assets`
+handle that the scene passes to every effect it creates. The library is shared with the daemon's
+`PictureStore`, which keeps the files and answers the API; every change bumps a version number, so
+the effect notices a new or replaced picture on its next frame and no effect has to be recreated.
+The core decodes no image formats and does no file work: a picture arrives as plain RGB frames
+(the browser decodes and shrinks it), with limits on size, frames and memory. There is no
+process-wide state, so several daemons in one process (tests) never see each other's pictures.
+
 Protocol details are in [openrgb-protocol-notes.md](openrgb-protocol-notes.md).
 
 ## Decisions

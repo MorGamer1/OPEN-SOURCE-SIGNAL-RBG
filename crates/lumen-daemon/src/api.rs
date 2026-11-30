@@ -13,6 +13,7 @@
 //! PUT    /api/presets/{name}    save the current look; POST .../apply, DELETE
 //! PUT    /api/layouts/{name}    save the current arrangement; POST .../apply, DELETE
 //! POST   /api/layout/reset      pack all devices onto the canvas again
+//! PUT    /api/images/{name}     ?width&height&delays, body: raw RGB frames  keep a picture; DELETE removes it
 //! GET    /api/backends          connection status of every backend
 //! POST   /api/backends          {"kind": "openrgb", "host": "...", "port": 6742} or {"kind": "sim"}
 //! DELETE /api/backends/{id}
@@ -25,9 +26,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::rejection::JsonRejection;
+use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{any, get, patch, post, put};
@@ -43,6 +44,8 @@ use crate::backends::{BackendError, BackendStatus, LocateError, LocateSpec};
 use crate::config::{clean_name, validate_parts, BackendConfig, EffectConfig, LayoutConfig, PartConfig, PresetConfig, MAX_SAVED};
 use crate::engine::{Command, CommandError, DevicePatch, SettingsPatch, Snapshot};
 use crate::guard::{self, Guard};
+use crate::pictures::PictureError;
+use lumen_core::images::{ImageError, ImageInfo, MAX_IMAGE_BYTES};
 
 pub struct ApiError {
     status: StatusCode,
@@ -104,6 +107,8 @@ struct FullState<'a> {
     splits: BTreeMap<String, Vec<PartConfig>>,
     presets: Vec<PresetInfo>,
     layouts: Vec<LayoutInfo>,
+    /// Pictures the picture effect can show.
+    images: Vec<ImageInfo>,
 }
 
 #[derive(Serialize)]
@@ -127,6 +132,7 @@ struct LayoutInfo {
 pub fn state_json(app: &App) -> String {
     let snapshot = app.engine.snapshot();
     let full = FullState {
+        images: app.pictures.library().list(),
         snapshot: &snapshot,
         settings: Settings { device_fps: app.persist.read(|c| c.device_fps) },
         backends: app.manager.statuses(),
@@ -277,6 +283,70 @@ fn locate(app: &App, id: &str, spec: Option<LocateSpec>) -> ApiResult<StatusCode
         Err(LocateError::Unknown) => {
             Err(ApiError::new(StatusCode::NOT_FOUND, format!("there is no connected device '{id}' to light; is OpenRGB connected?")))
         }
+    }
+}
+
+// ---- pictures --------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImageQuery {
+    width: u32,
+    height: u32,
+    /// How long each frame shows, in milliseconds, separated by commas. Left out for a still picture.
+    delays: Option<String>,
+}
+
+fn parse_delays(text: Option<&str>) -> ApiResult<Vec<u32>> {
+    let Some(text) = text else { return Ok(vec![0]) };
+    text.split(',').map(|part| part.trim().parse::<u32>()).collect::<Result<Vec<_>, _>>().map_err(|_| {
+        ApiError::new(StatusCode::BAD_REQUEST, "delays must be whole numbers of milliseconds separated by commas, one per frame")
+    })
+}
+
+fn picture_error(e: PictureError) -> ApiError {
+    let status = match &e {
+        PictureError::Image(ImageError::TooBig { .. }) => StatusCode::PAYLOAD_TOO_LARGE,
+        PictureError::Image(ImageError::TooMany | ImageError::LibraryFull { .. }) => StatusCode::CONFLICT,
+        PictureError::Image(_) => StatusCode::BAD_REQUEST,
+        PictureError::Disk(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    ApiError::new(status, e.to_string())
+}
+
+/// Keeps a picture for the picture effect. The body is the pixels as plain RGB, 3 bytes each, row by
+/// row, frame after frame; the web UI decodes and shrinks the picture first, so the daemon needs no
+/// image formats. `width` and `height` are of one frame; `delays` has one number per frame.
+async fn put_image(
+    State(app): State<Arc<App>>,
+    Path(name): Path<String>,
+    query: Result<Query<ImageQuery>, QueryRejection>,
+    pixels: Bytes,
+) -> ApiResult<StatusCode> {
+    let Query(query) = query.map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.body_text()))?;
+    let delays = parse_delays(query.delays.as_deref())?;
+    let store = app.pictures.clone();
+    let saved = tokio::task::spawn_blocking(move || store.put(&name, query.width, query.height, &pixels, &delays))
+        .await
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    // Whether or not the file could be written, the picture may now be in use: tell the UI.
+    let _ = app.changes.send(());
+    saved.map_err(picture_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_image(State(app): State<Arc<App>>, Path(name): Path<String>) -> ApiResult<StatusCode> {
+    let store = app.pictures.clone();
+    let wanted = name.clone();
+    let had = tokio::task::spawn_blocking(move || store.delete(&wanted))
+        .await
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(picture_error)?;
+    let _ = app.changes.send(());
+    if had {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::new(StatusCode::NOT_FOUND, format!("there is no picture '{name}'")))
     }
 }
 
@@ -490,6 +560,7 @@ pub fn router(app: Arc<App>, guard: Guard, web_dir: Option<std::path::PathBuf>) 
         .route("/api/devices/{id}", patch(patch_device))
         .route("/api/splits/{id}", put(put_splits))
         .route("/api/locate/{id}", post(post_locate).delete(delete_locate))
+        .route("/api/images/{name}", put(put_image).delete(delete_image).layer(DefaultBodyLimit::max(MAX_IMAGE_BYTES + 1024)))
         .route("/api/presets/{name}", put(save_preset).delete(delete_preset))
         .route("/api/presets/{name}/apply", post(apply_preset))
         .route("/api/layouts/{name}", put(save_layout).delete(delete_layout))

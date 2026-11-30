@@ -17,12 +17,15 @@ use crate::engine::{self, EngineHandle};
 use crate::guard::Guard;
 use crate::hub::Hub;
 use crate::persist::Persist;
+use crate::pictures::PictureStore;
 
 /// Shared state of the HTTP layer.
 pub struct App {
     pub engine: EngineHandle,
     pub manager: Arc<Manager>,
     pub persist: Arc<Persist>,
+    /// Pictures for the image effect.
+    pub pictures: Arc<PictureStore>,
     /// Pinged whenever anything the UI shows may have changed.
     pub changes: broadcast::Sender<()>,
     /// Binary preview frames (only produced while somebody is subscribed).
@@ -66,7 +69,13 @@ impl Daemon {
         let hub = Arc::new(Hub::new());
         let (changes, _) = broadcast::channel(64);
         let (preview, _) = broadcast::channel(4);
-        let engine = engine::start(hub.clone(), persist.clone(), changes.clone(), preview.clone()).context("starting the render thread")?;
+        let pictures = Arc::new(PictureStore::new(persist.data_dir().map(|dir| dir.join("images"))));
+        let loaded = pictures.load_all();
+        if loaded > 0 {
+            tracing::info!("loaded {loaded} picture(s)");
+        }
+        let engine = engine::start(hub.clone(), persist.clone(), changes.clone(), preview.clone(), pictures.assets())
+            .context("starting the render thread")?;
         let manager = Arc::new(Manager::new(hub, changes.clone(), cfg.device_fps, cfg.splits.clone()));
         for backend in cfg.backends.iter().cloned() {
             let id = backend.id().to_string();
@@ -82,7 +91,7 @@ impl Daemon {
         }
 
         let (shutdown, _) = watch::channel(false);
-        let app = Arc::new(App { engine, manager, persist: persist.clone(), changes, preview, shutdown });
+        let app = Arc::new(App { engine, manager, persist: persist.clone(), pictures, changes, preview, shutdown });
         let router = api::router(app.clone(), Guard::new(&addr, &cfg.allowed_origins), opts.web_dir);
 
         let (stop_server, stopped) = oneshot::channel::<()>();

@@ -21,6 +21,12 @@ impl Persist {
         Arc::new(Self { path, config: Mutex::new(config), dirty: Notify::new() })
     }
 
+    /// The folder the settings file is in, where other saved things (pictures) go too.
+    /// `None` when nothing is saved to disk.
+    pub fn data_dir(&self) -> Option<PathBuf> {
+        self.path.as_ref().and_then(|p| p.parent()).map(PathBuf::from)
+    }
+
     fn lock(&self) -> MutexGuard<'_, Config> {
         self.config.lock().unwrap_or_else(|e| e.into_inner())
     }

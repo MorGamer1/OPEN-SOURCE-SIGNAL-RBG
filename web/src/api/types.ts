@@ -15,7 +15,9 @@ export type ParamSpec =
   | (SpecBase & { type: 'boolean'; default: boolean })
   | (SpecBase & { type: 'color'; default: string })
   | (SpecBase & { type: 'textfield'; default: string })
-  | (SpecBase & { type: 'list'; values: string[]; default: string });
+  | (SpecBase & { type: 'list'; values: string[]; default: string })
+  /** The name of an uploaded picture; the UI offers the pictures that exist. */
+  | (SpecBase & { type: 'image'; default: string });
 
 export interface EffectInfo {
   id: string;
@@ -125,7 +127,20 @@ export interface DaemonState {
   /** Devices split into parts, by the id of the device that is split. */
   splits: Record<string, PartConfig[]>;
   presets: PresetInfo[];
+  /** Pictures the picture effect can show. */
+  images: ImageInfo[];
   layouts: LayoutInfo[];
+}
+
+/** A picture the daemon keeps for the picture effect. */
+export interface ImageInfo {
+  name: string;
+  width: number;
+  height: number;
+  /** More than 1 for an animated picture. */
+  frames: number;
+  /** Memory the pixels take. */
+  bytes: number;
 }
 
 /** A saved look: an effect with its settings, and the master brightness and gamma. */

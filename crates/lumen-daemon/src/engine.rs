@@ -17,7 +17,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use lumen_core::layout::{auto_place, grid_size};
-use lumen_core::{effects, LedPoint, ParamSpec, ParamValue, Placement, Rgb, Scene, SceneDevice};
+use lumen_core::{effects, Assets, LedPoint, ParamSpec, ParamValue, Placement, Rgb, Scene, SceneDevice};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, oneshot, watch};
 
@@ -195,9 +195,15 @@ fn finite(name: &str, v: f32) -> Result<f32, CommandError> {
 }
 
 impl Engine {
-    pub fn new(hub: Arc<Hub>, persist: Arc<Persist>, changes: broadcast::Sender<()>, preview_tx: broadcast::Sender<Arc<Vec<u8>>>) -> Self {
+    pub fn new(
+        hub: Arc<Hub>,
+        persist: Arc<Persist>,
+        changes: broadcast::Sender<()>,
+        preview_tx: broadcast::Sender<Arc<Vec<u8>>>,
+        assets: Assets,
+    ) -> Self {
         let cfg = persist.get();
-        let mut scene = Scene::new();
+        let mut scene = Scene::with_assets(assets);
         if let Err(e) = scene.set_effect(&cfg.effect.id) {
             tracing::warn!("saved effect is not available ({e}); using the default");
         }
@@ -622,8 +628,9 @@ pub fn start(
     persist: Arc<Persist>,
     changes: broadcast::Sender<()>,
     preview_tx: broadcast::Sender<Arc<Vec<u8>>>,
+    assets: Assets,
 ) -> std::io::Result<EngineHandle> {
-    let engine = Engine::new(hub, persist, changes, preview_tx);
+    let engine = Engine::new(hub, persist, changes, preview_tx, assets);
     let snapshot = engine.subscribe_snapshots();
     let (commands, rx) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
@@ -651,7 +658,7 @@ mod tests {
         let persist = Persist::new(None, cfg);
         let (changes_tx, changes) = broadcast::channel(64);
         let (preview, _) = broadcast::channel(4);
-        let engine = Engine::new(hub.clone(), persist.clone(), changes_tx, preview.clone());
+        let engine = Engine::new(hub.clone(), persist.clone(), changes_tx, preview.clone(), Assets::default());
         Rig { engine, hub, persist, preview, changes }
     }
 
@@ -912,7 +919,7 @@ mod tests {
         let persist = Persist::new(None, Config { fps: 60, ..Config::default() });
         let (changes, _keep) = broadcast::channel(16);
         let (preview_tx, _) = broadcast::channel(4);
-        let handle = start(hub.clone(), persist, changes, preview_tx).unwrap();
+        let handle = start(hub.clone(), persist, changes, preview_tx, Assets::default()).unwrap();
         let rx = hub.add(device("a", 5), Arc::new(Notify::new()));
 
         handle.send(solid("#0a0b0c")).await.unwrap();
@@ -941,7 +948,7 @@ mod tests {
         let persist = Persist::new(None, Config { fps: 50, ..Config::default() });
         let (changes, _keep) = broadcast::channel(16);
         let (preview_tx, _) = broadcast::channel(4);
-        let handle = start(hub.clone(), persist, changes, preview_tx.clone()).unwrap();
+        let handle = start(hub.clone(), persist, changes, preview_tx.clone(), Assets::default()).unwrap();
         let mut watcher = preview_tx.subscribe();
         // A rotating effect on a device guarantees changed frames; count preview frames
         // instead (20 per second by design) to prove the loop is alive and paced.

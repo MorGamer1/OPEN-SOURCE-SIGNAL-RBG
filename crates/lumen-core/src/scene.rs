@@ -9,6 +9,7 @@ use thiserror::Error;
 use crate::canvas::{Canvas, CANVAS_HEIGHT, CANVAS_WIDTH};
 use crate::color::Rgb;
 use crate::effects::{self, Effect, EffectDef, FrameCtx};
+use crate::images::Assets;
 use crate::layout::{self, LedPoint, Placement};
 use crate::params::{ParamError, ParamSet, ParamValue};
 
@@ -39,6 +40,7 @@ pub struct SceneDevice {
 pub struct Scene {
     width: usize,
     height: usize,
+    assets: Assets,
     def: &'static EffectDef,
     effect: Box<dyn Effect>,
     params: ParamSet,
@@ -66,12 +68,18 @@ impl Default for Scene {
 
 impl Scene {
     pub fn new() -> Self {
+        Self::with_assets(Assets::default())
+    }
+
+    /// A scene whose effects can use `assets` (the pictures the image effect shows).
+    pub fn with_assets(assets: Assets) -> Self {
         let def = effects::find(DEFAULT_EFFECT).expect("default effect is registered");
         let mut scene = Self {
             width: CANVAS_WIDTH,
             height: CANVAS_HEIGHT,
+            effect: (def.create)(&assets),
+            assets,
             def,
-            effect: (def.create)(),
             params: ParamSet::new((def.specs)()),
             brightness: 1.0,
             gamma: 1.0,
@@ -112,7 +120,7 @@ impl Scene {
     pub fn set_effect(&mut self, id: &str) -> Result<(), SceneError> {
         let def = effects::find(id).ok_or_else(|| SceneError::UnknownEffect(id.into()))?;
         self.def = def;
-        self.effect = (def.create)();
+        self.effect = (def.create)(&self.assets);
         self.params = ParamSet::new((def.specs)());
         self.prime();
         Ok(())

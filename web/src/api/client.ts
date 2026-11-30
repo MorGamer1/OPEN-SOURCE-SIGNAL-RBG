@@ -13,10 +13,12 @@ export class ApiError extends Error {
 async function request(method: string, path: string, body?: unknown): Promise<Response> {
   let res: Response;
   try {
+    // Raw bytes (a picture's pixels) go as they are; everything else is JSON.
+    const raw = body instanceof Uint8Array;
     res = await fetch(path, {
       method,
-      headers: body === undefined ? undefined : { 'content-type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      headers: body === undefined ? undefined : { 'content-type': raw ? 'application/octet-stream' : 'application/json' },
+      body: body === undefined ? undefined : raw ? new Blob([body as BlobPart]) : JSON.stringify(body),
     });
   } catch {
     throw new ApiError(0, "Can't reach the OpenLumen daemon.");
@@ -55,6 +57,16 @@ export const api = {
   locate: (deviceId: string, run: LocateRun) => send('POST', `/api/locate/${encodeURIComponent(deviceId)}`, run),
   /** Gives the device back to the effect. */
   stopLocate: (deviceId: string) => send('DELETE', `/api/locate/${encodeURIComponent(deviceId)}`),
+  /**
+   * Keeps a picture under a name (replacing one with that name). `rgb` is the pixels, 3 bytes each,
+   * frame after frame; `delays` has one number of milliseconds per frame.
+   */
+  putImage: (name: string, size: { width: number; height: number; delays: number[] }, rgb: Uint8Array) => {
+    const query = new URLSearchParams({ width: String(size.width), height: String(size.height) });
+    if (size.delays.length > 1) query.set('delays', size.delays.join(','));
+    return send('PUT', `/api/images/${encodeURIComponent(name)}?${query}`, rgb);
+  },
+  deleteImage: (name: string) => send('DELETE', `/api/images/${encodeURIComponent(name)}`),
   resetLayout: () => send('POST', '/api/layout/reset'),
   /** Saves the current look under a name (replacing one with that name). */
   savePreset: (name: string) => send('PUT', `/api/presets/${encodeURIComponent(name)}`),

@@ -36,6 +36,9 @@ pub enum ParamKind {
     TextField,
     #[serde(rename = "list")]
     List { values: Vec<String> },
+    /// The name of a picture the user has uploaded. The UI offers the pictures that exist.
+    #[serde(rename = "image")]
+    Image,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -83,6 +86,11 @@ impl ParamSpec {
         Self::new(property, label, ParamKind::List { values }, ParamValue::Text(default.into()))
     }
 
+    /// A picture chosen by name. Empty means none yet.
+    pub fn image(property: &str, label: &str) -> Self {
+        Self::new(property, label, ParamKind::Image, ParamValue::Text(String::new()))
+    }
+
     pub fn with_tooltip(mut self, t: &str) -> Self {
         self.tooltip = Some(t.into());
         self
@@ -97,6 +105,11 @@ impl ParamSpec {
             (ParamKind::Boolean, ParamValue::Bool(b)) => Some(ParamValue::Bool(*b)),
             (ParamKind::Boolean, ParamValue::Number(n)) => Some(ParamValue::Bool(*n != 0.0)),
             (ParamKind::Color, ParamValue::Text(s)) => Rgb::from_hex(s).map(|c| ParamValue::Text(c.to_hex())),
+            // Any name is accepted, even one nothing is stored under (yet): the picture may be uploaded
+            // later, and removing it must not make the saved setting invalid.
+            (ParamKind::Image, ParamValue::Text(s)) => {
+                Some(ParamValue::Text(s.trim().chars().take(crate::images::MAX_NAME_CHARS).collect()))
+            }
             (ParamKind::TextField, ParamValue::Text(s)) => Some(ParamValue::Text(s.chars().take(256).collect())),
             (ParamKind::List { values }, ParamValue::Text(s)) => values.iter().any(|x| x == s).then(|| ParamValue::Text(s.clone())),
             _ => None,
@@ -149,6 +162,14 @@ impl ParamSet {
         matches!(self.values.get(key), Some(ParamValue::Bool(true)))
     }
 
+    /// Text value, or "" if missing.
+    pub fn text(&self, key: &str) -> &str {
+        match self.values.get(key) {
+            Some(ParamValue::Text(s)) => s,
+            _ => "",
+        }
+    }
+
     pub fn color(&self, key: &str) -> Rgb {
         match self.values.get(key) {
             Some(ParamValue::Text(s)) => Rgb::from_hex(s).unwrap_or(Rgb::BLACK),
@@ -191,6 +212,19 @@ mod tests {
         assert!(p.flag("flip"));
         p.set("color", &ParamValue::Text("#0F0".into())).unwrap();
         assert_eq!(p.color("color"), Rgb::new(0, 255, 0));
+    }
+
+    #[test]
+    fn a_picture_parameter_takes_any_short_name() {
+        let mut p = ParamSet::new(vec![ParamSpec::image("image", "Picture")]);
+        assert_eq!(p.text("image"), "", "none yet");
+        p.set("image", &ParamValue::Text("  Sunset  ".into())).unwrap();
+        assert_eq!(p.text("image"), "Sunset");
+        p.set("image", &ParamValue::Text("x".repeat(100))).unwrap();
+        assert_eq!(p.text("image").chars().count(), 40);
+        assert!(p.set("image", &ParamValue::Number(1.0)).is_err());
+        let json = serde_json::to_value(ParamSpec::image("image", "Picture")).unwrap();
+        assert_eq!((json["type"].as_str(), json["default"].as_str()), (Some("image"), Some("")));
     }
 
     #[test]
