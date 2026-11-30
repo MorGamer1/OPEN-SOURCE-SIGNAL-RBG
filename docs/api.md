@@ -15,8 +15,12 @@ The web UI uses nothing but this API, so anything the UI can do, a script can do
 |---|---|
 | `GET /api/state` | Everything the UI draws |
 | `GET /api/effects` | The effect catalogue, with each effect's parameters |
-| `PUT /api/effect` | Switch effect |
-| `PATCH /api/effect/params` | Change the current effect's parameters |
+| `PUT /api/effect` | Switch effect (of the layer in `?layer=ID`, else the bottom layer) |
+| `PATCH /api/effect/params` | Change an effect's parameters (same `?layer=ID`) |
+| `POST /api/layers` | Add a layer on top, answers `201` with its `id` |
+| `PATCH /api/layers/{id}` | Rename, switch on or off, blend, opacity, which devices it shows on |
+| `DELETE /api/layers/{id}` | Remove a layer (the last one stays) |
+| `POST /api/layers/{id}/move` | Move a layer to a place in the stack |
 | `PATCH /api/settings` | Master brightness, gamma, frame rates |
 | `PATCH /api/devices/{id}` | Move, resize, switch on/off, dim one device |
 | `PUT /api/splits/{id}` | Split a device into parts (fans, strips), or put it back together |
@@ -55,6 +59,9 @@ percent-encode it (`%3A`).
     ],
     "values": { "speed": 3, "scale": 30, "hue_a": 260, "hue_b": 330 }
   },
+  "layers": [
+    { "id": 1, "name": "Base", "enabled": true, "blend": "normal", "opacity": 1.0, "targets": [], "effect": { "id": "plasma", "name": "Plasma" } }
+  ],
   "brightness": 1.0,
   "gamma": 1.0,
   "fps": 60,
@@ -137,6 +144,44 @@ curl -X PATCH localhost:7878/api/effect/params -H 'content-type: application/jso
 `PATCH` changes only the parameters you send. Numbers are clamped to the control's range;
 a colour must be `#rgb` or `#rrggbb`; a `list` value must be one of its `values`. An
 unknown parameter or a value of the wrong type is a `400`, and nothing is changed.
+
+### Layers
+
+A scene is a stack of **layers**, bottom first. `effect` in the state is the bottom layer's effect, so
+everything written before layers existed keeps working: `PUT /api/effect` and
+`PATCH /api/effect/params` change the bottom layer unless `?layer=ID` names another.
+
+```sh
+# a solid red layer on top of whatever is there, added to it at 40 %, on one device only
+ID=$(curl -s -X POST localhost:7878/api/layers -H 'content-type: application/json' -d '{"effect": "solid"}' | jq .id)
+curl -X PUT "localhost:7878/api/effect?layer=$ID" -H 'content-type: application/json' \
+     -d '{"id": "solid", "params": {"color": "#ff0000"}}'
+curl -X PATCH localhost:7878/api/layers/$ID -H 'content-type: application/json' \
+     -d '{"name": "Glow", "blend": "add", "opacity": 0.4, "targets": ["openrgb:msi-mystic-light~fan-1"]}'
+curl -X POST localhost:7878/api/layers/$ID/move -H 'content-type: application/json' -d '{"to": 0}'
+curl -X DELETE localhost:7878/api/layers/$ID
+```
+
+Each entry of `layers` in the state has an `id` (never reused), a `name`, `enabled`, `blend`
+(`normal`, `add`, `multiply` or `screen`), `opacity` (0 to 1), `targets` and its `effect` (with `specs`
+and `values` like the top-level one). A new layer goes on top, shows a solid colour (or the `effect`
+you name), blends normally at full opacity and shows on every device; its name is the lowest free
+"Layer N".
+
+`targets` lists device ids; empty means every device. A device id also covers its parts, so
+`openrgb:msi-mystic-light` reaches `openrgb:msi-mystic-light~fan-1` and the other parts, while a part
+id reaches only that part. A device that no enabled layer reaches is dark. Ids of devices that are not
+connected are kept and simply do nothing. The name is trimmed (1 to 40 characters), `opacity` must be a
+number (clamped to 0 to 1), up to 64 targets. `move` takes `{"to": N}`, the place in the stack (0 is the
+bottom; past the top means the top). `400` with a reason for a bad value, a full stack (16 layers),
+or removing the last layer; `404` for a layer or effect that does not exist. Nothing changes when a
+request is refused.
+
+The WebSocket preview shows all enabled layers together, whichever devices they are aimed at; the
+colours of each device in it are what that device actually gets.
+
+Presets save the whole stack. `GET /api/state` lists each preset's `layers` count; applying one replaces
+the stack. A preset saved before layers existed applies as a single layer.
 
 ## Settings
 

@@ -102,6 +102,18 @@ One task per connection (`backends/openrgb.rs`):
 
 Several connections run side by side and know nothing about each other.
 
+### Layers
+
+The `Scene` (`lumen-core/src/scene.rs`) holds a stack of layers, bottom first. Each layer owns an effect
+instance and its parameters and has a blend mode (`blend.rs`), an opacity, an on/off switch and a list
+of target devices. Per frame every enabled layer is updated once; per device the scene first works out
+which layers reach it (a target matches a device id, or the controller id of a part, `<id>~<part>`),
+then each LED is the layers laid over each other from the bottom, starting from black. Brightness and
+gamma come after. With one layer, normal blend and full opacity the result is the effect's own colour
+untouched, so nothing changed for a scene with a single effect. The methods that predate layers
+(`effect`, `params`, `set_effect`, `set_param`) act on the bottom layer. The daemon's engine takes
+layer commands over the same channel as everything else and saves the stack to the settings file.
+
 ### Pictures
 
 The picture effect (`lumen-core/src/image_fx.rs`) reads from an `ImageLibrary` held in an `Assets`

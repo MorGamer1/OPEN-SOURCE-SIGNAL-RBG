@@ -1,4 +1,4 @@
-import type { DaemonState, DevicePatch, EffectInfo, LocateRun, NewBackend, ParamValue, PartConfig, SettingsPatch } from './types';
+import type { DaemonState, DevicePatch, EffectInfo, LayerPatch, LocateRun, NewBackend, ParamValue, PartConfig, SettingsPatch } from './types';
 
 /** A request the daemon refused. `message` is the daemon's own explanation. */
 export class ApiError extends Error {
@@ -43,12 +43,25 @@ async function read<T>(path: string): Promise<T> {
   return (await res.json()) as T;
 }
 
+function layerQuery(layer: number | undefined): string {
+  return layer === undefined ? '' : `?layer=${layer}`;
+}
+
 export const api = {
   state: () => read<DaemonState>('/api/state'),
   effects: () => read<EffectInfo[]>('/api/effects'),
-  /** Switches effect. Without `params` the effect starts from its defaults. */
-  setEffect: (id: string, params?: Record<string, ParamValue>) => send('PUT', '/api/effect', { id, params }),
-  setParams: (params: Record<string, ParamValue>) => send('PATCH', '/api/effect/params', params),
+  /** Switches the effect of a layer (the bottom one if none is named). Without `params` it starts from its defaults. */
+  setEffect: (id: string, params?: Record<string, ParamValue>, layer?: number) => send('PUT', `/api/effect${layerQuery(layer)}`, { id, params }),
+  setParams: (params: Record<string, ParamValue>, layer?: number) => send('PATCH', `/api/effect/params${layerQuery(layer)}`, params),
+  /** Adds a layer on top and returns its id. */
+  addLayer: async (effect = 'solid') => {
+    const res = await request('POST', '/api/layers', { effect });
+    return ((await res.json()) as { id: number }).id;
+  },
+  patchLayer: (id: number, patch: LayerPatch) => send('PATCH', `/api/layers/${id}`, patch),
+  deleteLayer: (id: number) => send('DELETE', `/api/layers/${id}`),
+  /** Moves a layer to a place in the stack (0 is the bottom). */
+  moveLayer: (id: number, to: number) => send('POST', `/api/layers/${id}/move`, { to }),
   setSettings: (patch: SettingsPatch) => send('PATCH', '/api/settings', patch),
   patchDevice: (id: string, patch: DevicePatch) => send('PATCH', `/api/devices/${encodeURIComponent(id)}`, patch),
   /** Splits a device into parts. An empty list shows it as one device again. */

@@ -17,11 +17,13 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use lumen_core::layout::{auto_place, grid_size};
-use lumen_core::{effects, Assets, LedPoint, ParamSpec, ParamValue, Placement, Rgb, Scene, SceneDevice};
+use lumen_core::{
+    effects, Assets, BlendMode, LayerPatch, LayerSpec, LedPoint, ParamSpec, ParamValue, Placement, Rgb, Scene, SceneDevice, SceneError,
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, oneshot, watch};
 
-use crate::config::{DeviceConfig, EffectConfig};
+use crate::config::{DeviceConfig, EffectConfig, LayerConfig};
 use crate::hub::{ControllerRef, DeviceInfo, Hub};
 use crate::persist::Persist;
 use crate::preview;
@@ -66,11 +68,33 @@ pub struct SettingsPatch {
 
 #[derive(Debug, Clone)]
 pub enum Command {
+    /// Switches a layer to an effect (with these settings, the rest default). `layer: None` is the
+    /// bottom layer, which is what a single-effect scene always meant.
     SetEffect {
         id: String,
         params: BTreeMap<String, ParamValue>,
+        layer: Option<u32>,
     },
-    SetParams(BTreeMap<String, ParamValue>),
+    SetParams {
+        params: BTreeMap<String, ParamValue>,
+        layer: Option<u32>,
+    },
+    /// Adds a layer on top, showing `effect` with its default settings.
+    AddLayer {
+        effect: String,
+    },
+    PatchLayer {
+        id: u32,
+        patch: LayerPatch,
+    },
+    RemoveLayer(u32),
+    /// Moves a layer to a place in the stack (0 is the bottom).
+    MoveLayer {
+        id: u32,
+        to: usize,
+    },
+    /// Replaces the whole stack (applying a saved look).
+    SetLayers(Vec<LayerConfig>),
     SetSettings(SettingsPatch),
     PatchDevice {
         id: String,
@@ -93,6 +117,19 @@ pub struct EffectState {
     pub description: &'static str,
     pub specs: Vec<ParamSpec>,
     pub values: BTreeMap<String, ParamValue>,
+}
+
+/// One layer as the UI sees it.
+#[derive(Clone, Debug, Serialize)]
+pub struct LayerState {
+    pub id: u32,
+    pub name: String,
+    pub enabled: bool,
+    pub blend: BlendMode,
+    pub opacity: f32,
+    /// Empty means every device.
+    pub targets: Vec<String>,
+    pub effect: EffectState,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -127,7 +164,10 @@ pub struct CanvasSize {
 #[derive(Clone, Debug, Serialize)]
 pub struct Snapshot {
     pub version: u64,
+    /// The bottom layer's effect: what a scene with one layer always showed here.
     pub effect: EffectState,
+    /// All the layers, bottom first.
+    pub layers: Vec<LayerState>,
     pub brightness: f32,
     pub gamma: f32,
     pub fps: u32,
@@ -186,6 +226,37 @@ fn check_param(specs: &[ParamSpec], key: &str, value: &ParamValue) -> Result<Par
     spec.sanitize(value).ok_or_else(|| CommandError::Invalid(format!("invalid value for '{key}'")))
 }
 
+fn scene_error(e: SceneError) -> CommandError {
+    match e {
+        SceneError::NoSuchLayer(_) | SceneError::UnknownEffect(_) => CommandError::NotFound(e.to_string()),
+        other => CommandError::Invalid(other.to_string()),
+    }
+}
+
+/// What a saved layer becomes in the scene.
+fn spec_of(layer: &LayerConfig) -> LayerSpec {
+    LayerSpec {
+        name: layer.name.clone(),
+        enabled: layer.enabled,
+        effect: layer.effect.id.clone(),
+        params: layer.effect.params.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        blend: layer.blend,
+        opacity: layer.opacity,
+        targets: layer.targets.clone(),
+    }
+}
+
+fn effect_state(layer: &lumen_core::Layer) -> EffectState {
+    let def = layer.effect();
+    EffectState {
+        id: def.id,
+        name: def.name,
+        description: def.description,
+        specs: layer.params().specs().to_vec(),
+        values: layer.params().values().clone(),
+    }
+}
+
 fn finite(name: &str, v: f32) -> Result<f32, CommandError> {
     if v.is_finite() {
         Ok(v)
@@ -204,12 +275,26 @@ impl Engine {
     ) -> Self {
         let cfg = persist.get();
         let mut scene = Scene::with_assets(assets);
-        if let Err(e) = scene.set_effect(&cfg.effect.id) {
-            tracing::warn!("saved effect is not available ({e}); using the default");
-        }
-        for (key, value) in &cfg.effect.params {
-            if let Err(e) = scene.set_param(key, value) {
-                tracing::warn!("ignoring saved effect parameter '{key}': {e}");
+        // The layers in the settings, or (a file from before layers) the one effect. A layer whose
+        // effect no longer exists is left out; if none is left, the scene keeps its default.
+        let saved = if cfg.layers.is_empty() { vec![LayerConfig::from_effect(cfg.effect.clone())] } else { cfg.layers.clone() };
+        let usable: Vec<LayerSpec> = saved
+            .iter()
+            .filter(|l| {
+                let known = effects::find(&l.effect.id).is_some();
+                if !known {
+                    tracing::warn!("saved effect '{}' is not available; leaving that layer out", l.effect.id);
+                }
+                known
+            })
+            .map(spec_of)
+            .collect();
+        if usable.is_empty() {
+            tracing::warn!("no saved effect is available; using the default");
+        } else {
+            match scene.set_layers(usable) {
+                Ok(ignored) => ignored.iter().for_each(|w| tracing::warn!("ignoring a saved setting: {w}")),
+                Err(e) => tracing::warn!("could not use the saved layers ({e}); using the default"),
             }
         }
         scene.set_brightness(cfg.brightness);
@@ -219,6 +304,7 @@ impl Engine {
         let placeholder = Arc::new(Snapshot {
             version: 0,
             effect: EffectState { id: "", name: "", description: "", specs: Vec::new(), values: BTreeMap::new() },
+            layers: Vec::new(),
             brightness: 1.0,
             gamma: 1.0,
             fps: cfg.fps,
@@ -261,23 +347,43 @@ impl Engine {
     /// rejected command leaves the scene exactly as it was.
     pub fn apply(&mut self, cmd: Command) -> Result<(), CommandError> {
         match cmd {
-            Command::SetEffect { id, params } => {
+            Command::SetEffect { id, params, layer } => {
+                let layer = self.layer_or_base(layer)?;
                 let def = effects::find(&id).ok_or_else(|| CommandError::NotFound(format!("unknown effect '{id}'")))?;
                 let specs = (def.specs)();
                 let checked =
                     params.iter().map(|(k, v)| check_param(&specs, k, v).map(|v| (k.clone(), v))).collect::<Result<Vec<_>, _>>()?;
-                self.scene.set_effect(&id).map_err(|e| CommandError::Invalid(e.to_string()))?;
+                self.scene.set_layer_effect(layer, &id).map_err(scene_error)?;
                 for (key, value) in checked {
-                    self.scene.set_param(&key, &value).map_err(|e| CommandError::Invalid(e.to_string()))?;
+                    self.scene.set_layer_param(layer, &key, &value).map_err(scene_error)?;
                 }
             }
-            Command::SetParams(params) => {
-                let specs = self.scene.params().specs().to_vec();
+            Command::SetParams { params, layer } => {
+                let layer = self.layer_or_base(layer)?;
+                let specs = self
+                    .scene
+                    .layer(layer)
+                    .ok_or_else(|| CommandError::NotFound(format!("there is no layer {layer}")))?
+                    .params()
+                    .specs()
+                    .to_vec();
                 let checked =
                     params.iter().map(|(k, v)| check_param(&specs, k, v).map(|v| (k.clone(), v))).collect::<Result<Vec<_>, _>>()?;
                 for (key, value) in checked {
-                    self.scene.set_param(&key, &value).map_err(|e| CommandError::Invalid(e.to_string()))?;
+                    self.scene.set_layer_param(layer, &key, &value).map_err(scene_error)?;
                 }
+            }
+            Command::AddLayer { effect } => {
+                self.scene.add_layer(&effect).map_err(scene_error)?;
+            }
+            Command::PatchLayer { id, patch } => self.scene.patch_layer(id, patch).map_err(scene_error)?,
+            Command::RemoveLayer(id) => self.scene.remove_layer(id).map_err(scene_error)?,
+            Command::MoveLayer { id, to } => self.scene.move_layer(id, to).map_err(scene_error)?,
+            Command::SetLayers(layers) => {
+                let mut layers = layers;
+                crate::config::tidy_layers(&mut layers);
+                let ignored = self.scene.set_layers(layers.iter().map(spec_of).collect()).map_err(scene_error)?;
+                ignored.iter().for_each(|w| tracing::warn!("ignoring a setting of the look: {w}"));
             }
             Command::SetSettings(p) => {
                 let brightness = p.brightness.map(|v| finite("brightness", v)).transpose()?;
@@ -385,12 +491,35 @@ impl Engine {
         Ok(())
     }
 
+    /// The layer a command is about: the one named, or the bottom one.
+    fn layer_or_base(&self, layer: Option<u32>) -> Result<u32, CommandError> {
+        match layer {
+            Some(id) if self.scene.layer(id).is_some() => Ok(id),
+            Some(id) => Err(CommandError::NotFound(format!("there is no layer {id}"))),
+            None => Ok(self.scene.layers()[0].id()),
+        }
+    }
+
     fn persist_state(&self) {
         let effect = EffectConfig { id: self.scene.effect().id.into(), params: self.scene.params().values().clone() };
+        let layers: Vec<LayerConfig> = self
+            .scene
+            .layers()
+            .iter()
+            .map(|l| LayerConfig {
+                name: l.name.clone(),
+                enabled: l.enabled,
+                effect: EffectConfig { id: l.effect().id.into(), params: l.params().values().clone() },
+                blend: l.blend,
+                opacity: l.opacity,
+                targets: l.targets.clone(),
+            })
+            .collect();
         let (brightness, gamma, fps) = (self.scene.brightness(), self.scene.gamma(), self.fps);
         let layouts = self.layouts.clone();
         self.persist.update(move |c| {
             c.effect = effect;
+            c.layers = layers;
             c.brightness = brightness;
             c.gamma = gamma;
             c.fps = fps;
@@ -461,7 +590,6 @@ impl Engine {
     // ---- state ----------------------------------------------------------------------
 
     pub fn snapshot(&self) -> Snapshot {
-        let def = self.scene.effect();
         let (cw, ch) = self.scene.canvas_size();
         let devices = self
             .scene
@@ -487,13 +615,21 @@ impl Engine {
             .collect();
         Snapshot {
             version: self.version,
-            effect: EffectState {
-                id: def.id,
-                name: def.name,
-                description: def.description,
-                specs: self.scene.params().specs().to_vec(),
-                values: self.scene.params().values().clone(),
-            },
+            effect: effect_state(&self.scene.layers()[0]),
+            layers: self
+                .scene
+                .layers()
+                .iter()
+                .map(|l| LayerState {
+                    id: l.id(),
+                    name: l.name.clone(),
+                    enabled: l.enabled,
+                    blend: l.blend,
+                    opacity: l.opacity,
+                    targets: l.targets.clone(),
+                    effect: effect_state(l),
+                })
+                .collect(),
             brightness: self.scene.brightness(),
             gamma: self.scene.gamma(),
             fps: self.fps,
@@ -683,7 +819,7 @@ mod tests {
     }
 
     fn solid(color: &str) -> Command {
-        Command::SetEffect { id: "solid".into(), params: [("color".to_string(), ParamValue::Text(color.into()))].into() }
+        Command::SetEffect { id: "solid".into(), params: [("color".to_string(), ParamValue::Text(color.into()))].into(), layer: None }
     }
 
     #[test]
@@ -741,16 +877,20 @@ mod tests {
         r.engine.apply(solid("#102030")).unwrap();
         let before = r.engine.snapshot();
 
-        let bad_param = r.engine.apply(Command::SetParams([("nope".to_string(), ParamValue::Number(1.0))].into()));
+        let bad_param = r.engine.apply(Command::SetParams { params: [("nope".to_string(), ParamValue::Number(1.0))].into(), layer: None });
         assert!(matches!(bad_param, Err(CommandError::Invalid(_))));
-        let bad_value = r.engine.apply(Command::SetParams([("color".to_string(), ParamValue::Text("not a colour".into()))].into()));
+        let bad_value = r
+            .engine
+            .apply(Command::SetParams { params: [("color".to_string(), ParamValue::Text("not a colour".into()))].into(), layer: None });
         assert!(matches!(bad_value, Err(CommandError::Invalid(_))));
-        let unknown_effect = r.engine.apply(Command::SetEffect { id: "nope".into(), params: BTreeMap::new() });
+        let unknown_effect = r.engine.apply(Command::SetEffect { id: "nope".into(), params: BTreeMap::new(), layer: None });
         assert!(matches!(unknown_effect, Err(CommandError::NotFound(_))));
         // A bad parameter must not even switch the effect.
-        let mixed = r
-            .engine
-            .apply(Command::SetEffect { id: "plasma".into(), params: [("speed".to_string(), ParamValue::Text("fast".into()))].into() });
+        let mixed = r.engine.apply(Command::SetEffect {
+            id: "plasma".into(),
+            params: [("speed".to_string(), ParamValue::Text("fast".into()))].into(),
+            layer: None,
+        });
         assert!(matches!(mixed, Err(CommandError::Invalid(_))));
         assert!(r.engine.apply(Command::SetSettings(SettingsPatch { fps: Some(1), ..Default::default() })).is_err());
         let nan = SettingsPatch { brightness: Some(f32::NAN), fps: Some(30), ..Default::default() };
@@ -768,7 +908,7 @@ mod tests {
     fn settings_effects_and_params_apply_and_persist() {
         let mut r = rig();
         r.engine
-            .apply(Command::SetEffect { id: "plasma".into(), params: [("speed".to_string(), ParamValue::Number(9.0))].into() })
+            .apply(Command::SetEffect { id: "plasma".into(), params: [("speed".to_string(), ParamValue::Number(9.0))].into(), layer: None })
             .unwrap();
         r.engine.apply(Command::SetSettings(SettingsPatch { brightness: Some(0.4), gamma: Some(2.2), fps: Some(30) })).unwrap();
         let snap = r.engine.snapshot();
@@ -898,7 +1038,7 @@ mod tests {
     fn frames_are_cheap_even_with_many_leds() {
         let mut r = rig();
         let rxs: Vec<_> = (0..20).map(|i| plug(&r, &format!("d{i}"), 300)).collect();
-        r.engine.apply(Command::SetEffect { id: "plasma".into(), params: BTreeMap::new() }).unwrap();
+        r.engine.apply(Command::SetEffect { id: "plasma".into(), params: BTreeMap::new(), layer: None }).unwrap();
         r.engine.frame(0.0, 0.016);
         let started = Instant::now();
         let frames = 200;
@@ -923,7 +1063,7 @@ mod tests {
         let rx = hub.add(device("a", 5), Arc::new(Notify::new()));
 
         handle.send(solid("#0a0b0c")).await.unwrap();
-        let err = handle.send(Command::SetEffect { id: "nope".into(), params: BTreeMap::new() }).await;
+        let err = handle.send(Command::SetEffect { id: "nope".into(), params: BTreeMap::new(), layer: None }).await;
         assert!(matches!(err, Err(CommandError::NotFound(_))));
 
         let mut ok = false;

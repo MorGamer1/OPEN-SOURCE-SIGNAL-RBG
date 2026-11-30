@@ -7,7 +7,7 @@ import { useThrottled } from '../state/useThrottled';
 import { PictureControl } from './PictureControl';
 import { Fader, PanelTitle, Switch } from './ui';
 
-export function EffectPanel({ effect, images }: { effect: EffectState; images: ImageInfo[] }) {
+export function EffectPanel({ effect, images, layerId, layerName }: { effect: EffectState; images: ImageInfo[]; layerId?: number; layerName?: string }) {
   const toast = useToast();
 
   // Parameters changed within one throttle window travel together, so a quick hop between two
@@ -16,7 +16,7 @@ export function EffectPanel({ effect, images }: { effect: EffectState; images: I
   const flush = useThrottled(() => {
     const params = pending.current;
     pending.current = {};
-    if (Object.keys(params).length > 0) api.setParams(params).catch((e: unknown) => toast(describeError(e)));
+    if (Object.keys(params).length > 0) api.setParams(params, layerId).catch((e: unknown) => toast(describeError(e)));
   }, 60);
   const change = (property: string, value: ParamValue) => {
     pending.current[property] = value;
@@ -32,7 +32,7 @@ export function EffectPanel({ effect, images }: { effect: EffectState; images: I
             type="button"
             className="btn btn-quiet"
             onClick={() => {
-              api.setEffect(effect.id).catch((e: unknown) => toast(describeError(e)));
+              api.setEffect(effect.id, undefined, layerId).catch((e: unknown) => toast(describeError(e)));
             }}
           >
             Reset
@@ -41,11 +41,12 @@ export function EffectPanel({ effect, images }: { effect: EffectState; images: I
       >
         {effect.name}
       </PanelTitle>
+      {layerName && <p className="px-4 text-meta text-muted">Settings of the layer “{layerName}”.</p>}
       <div className="grid gap-4 px-4 pt-1">
         {effect.specs.length === 0 && <p className="text-muted">This effect has no settings.</p>}
         {effect.specs.map((spec) => (
           <ParamControl
-            key={`${effect.id}:${spec.property}`}
+            key={`${layerId ?? 'base'}:${effect.id}:${spec.property}`}
             spec={spec}
             value={effect.values[spec.property]}
             images={images}

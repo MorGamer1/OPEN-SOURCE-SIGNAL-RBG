@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use lumen_core::ParamValue;
+use lumen_core::scene::{MAX_LAYERS, MAX_LAYER_NAME_CHARS, MAX_TARGETS};
+use lumen_core::{BlendMode, ParamValue};
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:7878";
@@ -47,7 +48,7 @@ impl BackendConfig {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EffectConfig {
     pub id: String,
@@ -57,6 +58,57 @@ pub struct EffectConfig {
 impl Default for EffectConfig {
     fn default() -> Self {
         Self { id: lumen_core::scene::DEFAULT_EFFECT.into(), params: BTreeMap::new() }
+    }
+}
+
+/// One layer of the look: an effect laid over the layers below it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LayerConfig {
+    pub name: String,
+    pub enabled: bool,
+    pub effect: EffectConfig,
+    pub blend: BlendMode,
+    /// 0.0 to 1.0.
+    pub opacity: f32,
+    /// The devices (or parts) it is aimed at; empty means every device.
+    pub targets: Vec<String>,
+}
+
+impl Default for LayerConfig {
+    fn default() -> Self {
+        Self {
+            name: "Base".into(),
+            enabled: true,
+            effect: EffectConfig::default(),
+            blend: BlendMode::Normal,
+            opacity: 1.0,
+            targets: Vec::new(),
+        }
+    }
+}
+
+impl LayerConfig {
+    /// A single layer showing `effect`: what a look from before layers existed becomes.
+    pub fn from_effect(effect: EffectConfig) -> Self {
+        Self { effect, ..Self::default() }
+    }
+
+    /// Makes a hand-edited layer safe to build: a usable name, opacity in range, a bounded target list.
+    fn tidy(&mut self, position: usize) {
+        let name: String = self.name.chars().filter(|c| !c.is_control()).collect();
+        let name = name.trim();
+        self.name = if name.is_empty() { format!("Layer {}", position + 1) } else { name.chars().take(MAX_LAYER_NAME_CHARS).collect() };
+        self.opacity = if self.opacity.is_finite() { self.opacity.clamp(0.0, 1.0) } else { 1.0 };
+        self.targets.truncate(MAX_TARGETS);
+    }
+}
+
+/// Tidies a list of layers from a settings file or a saved look: at most [`MAX_LAYERS`].
+pub fn tidy_layers(layers: &mut Vec<LayerConfig>) {
+    layers.truncate(MAX_LAYERS);
+    for (i, layer) in layers.iter_mut().enumerate() {
+        layer.tidy(i);
     }
 }
 
@@ -125,14 +177,17 @@ pub const MAX_SAVED: usize = 100;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PresetConfig {
+    /// The bottom layer's effect. Looks saved before layers existed have only this.
     pub effect: EffectConfig,
+    /// The whole stack. Empty for a look saved before layers existed: it is one layer showing `effect`.
+    pub layers: Vec<LayerConfig>,
     pub brightness: f32,
     pub gamma: f32,
 }
 
 impl Default for PresetConfig {
     fn default() -> Self {
-        Self { effect: EffectConfig::default(), brightness: 1.0, gamma: 1.0 }
+        Self { effect: EffectConfig::default(), layers: Vec::new(), brightness: 1.0, gamma: 1.0 }
     }
 }
 
@@ -207,7 +262,11 @@ pub struct Config {
     pub brightness: f32,
     pub gamma: f32,
     pub backends: Vec<BackendConfig>,
+    /// The bottom layer's effect. Kept in step with `layers`, and what a settings file from before
+    /// layers existed has instead of them.
     pub effect: EffectConfig,
+    /// The layers, bottom first. When this is empty the look is the single effect in `effect`.
+    pub layers: Vec<LayerConfig>,
     pub devices: BTreeMap<String, DeviceConfig>,
     /// Devices split into parts, by the id of the device that is split.
     pub splits: BTreeMap<String, Vec<PartConfig>>,
@@ -229,6 +288,7 @@ impl Default for Config {
             gamma: 1.0,
             backends: vec![BackendConfig::Openrgb { id: "openrgb".into(), host: default_host(), port: default_port() }],
             effect: EffectConfig::default(),
+            layers: Vec::new(),
             devices: BTreeMap::new(),
             splits: BTreeMap::new(),
             presets: BTreeMap::new(),
@@ -257,6 +317,10 @@ impl Config {
         self.device_fps = self.device_fps.clamp(1, 120);
         self.brightness = if self.brightness.is_finite() { self.brightness.clamp(0.0, 1.0) } else { 1.0 };
         self.gamma = if self.gamma.is_finite() { self.gamma.clamp(0.5, 3.0) } else { 1.0 };
+        tidy_layers(&mut self.layers);
+        for preset in self.presets.values_mut() {
+            tidy_layers(&mut preset.layers);
+        }
     }
 
     /// Writes via a temporary file so a crash never leaves a half-written config.
@@ -311,6 +375,52 @@ mod tests {
         let mut cfg: Config = serde_json::from_str(r#"{"fps":100000,"device_fps":0,"brightness":7,"gamma":-1}"#).unwrap();
         cfg.normalize();
         assert_eq!((cfg.fps, cfg.device_fps, cfg.brightness, cfg.gamma), (240, 1, 1.0, 0.5));
+    }
+
+    #[test]
+    fn layers_are_tidied_like_any_hand_edited_value() {
+        let layer = |name: &str, opacity: f32| LayerConfig { name: name.into(), opacity, ..LayerConfig::default() };
+        let mut cfg = Config { layers: (0..MAX_LAYERS + 5).map(|i| layer(&format!("L{i}"), 1.0)).collect(), ..Config::default() };
+        cfg.layers[0] = layer("  ", 9.0);
+        cfg.layers[1] = layer(&"x".repeat(100), f32::NAN);
+        cfg.layers[2].targets = (0..MAX_TARGETS + 10).map(|i| format!("d{i}")).collect();
+        cfg.normalize();
+        assert_eq!(cfg.layers.len(), MAX_LAYERS, "too many layers are cut off");
+        assert_eq!(
+            (cfg.layers[0].name.as_str(), cfg.layers[0].opacity),
+            ("Layer 1", 1.0),
+            "an empty name gets a number, opacity is clamped"
+        );
+        assert_eq!((cfg.layers[1].name.chars().count(), cfg.layers[1].opacity), (MAX_LAYER_NAME_CHARS, 1.0));
+        assert_eq!(cfg.layers[2].targets.len(), MAX_TARGETS);
+    }
+
+    #[test]
+    fn layers_round_trip_and_old_files_have_none() {
+        let cfg = Config {
+            layers: vec![
+                LayerConfig { name: "Back".into(), ..LayerConfig::default() },
+                LayerConfig {
+                    name: "Glow".into(),
+                    blend: BlendMode::Add,
+                    opacity: 0.4,
+                    targets: vec!["a:b".into()],
+                    ..LayerConfig::default()
+                },
+            ],
+            ..Config::default()
+        };
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert!(json.contains("\"blend\":\"add\""), "{json}");
+        let back: Config = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.layers, cfg.layers);
+        let old: Config = serde_json::from_str(r#"{"effect":{"id":"plasma","params":{}}}"#).unwrap();
+        assert!(old.layers.is_empty(), "a settings file from before layers still loads");
+        assert_eq!(old.effect.id, "plasma");
+        let preset: PresetConfig = serde_json::from_str(r#"{"effect":{"id":"solid","params":{}},"brightness":0.5,"gamma":1.0}"#).unwrap();
+        assert!(preset.layers.is_empty(), "so does a look saved before layers");
+        let single = LayerConfig::from_effect(EffectConfig { id: "solid".into(), params: BTreeMap::new() });
+        assert_eq!((single.name.as_str(), single.opacity, single.enabled), ("Base", 1.0, true));
     }
 
     #[test]

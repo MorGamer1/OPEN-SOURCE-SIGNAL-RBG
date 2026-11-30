@@ -3,8 +3,12 @@
 //! ```text
 //! GET    /api/state             everything the UI draws (effect, devices, backends, settings)
 //! GET    /api/effects           the effect catalogue with parameter specs
-//! PUT    /api/effect            {"id": "plasma", "params": {...}}   switch effect
-//! PATCH  /api/effect/params     {"speed": 5, "color": "#ff0000"}    change parameters
+//! PUT    /api/effect            {"id": "plasma", "params": {...}}   switch effect (of layer ?layer=ID)
+//! PATCH  /api/effect/params     {"speed": 5, "color": "#ff0000"}    change parameters (of layer ?layer=ID)
+//! POST   /api/layers            {"effect": "solid"}                 add a layer on top
+//! PATCH  /api/layers/{id}       {"name", "enabled", "blend", "opacity", "targets"}
+//! DELETE /api/layers/{id}       remove a layer (the last one stays)
+//! POST   /api/layers/{id}/move  {"to": 0}                           move to a place in the stack, 0 = bottom
 //! PATCH  /api/settings          {"brightness", "gamma", "fps", "device_fps"}
 //! PATCH  /api/devices/{id}      {"x", "y", "scale", "enabled", "brightness"}
 //! PUT    /api/splits/{id}       {"parts": [{"name", "first", "count", "shape", "top", "reverse"}]}
@@ -34,14 +38,16 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{any, get, patch, post, put};
 use axum::{middleware, Json, Router};
 use lumen_core::effects::REGISTRY;
-use lumen_core::{ParamSpec, ParamValue};
+use lumen_core::{BlendMode, LayerPatch, ParamSpec, ParamValue};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::error::RecvError;
 use tower_http::services::ServeDir;
 
 use crate::app::App;
 use crate::backends::{BackendError, BackendStatus, LocateError, LocateSpec};
-use crate::config::{clean_name, validate_parts, BackendConfig, EffectConfig, LayoutConfig, PartConfig, PresetConfig, MAX_SAVED};
+use crate::config::{
+    clean_name, validate_parts, BackendConfig, EffectConfig, LayerConfig, LayoutConfig, PartConfig, PresetConfig, MAX_SAVED,
+};
 use crate::engine::{Command, CommandError, DevicePatch, SettingsPatch, Snapshot};
 use crate::guard::{self, Guard};
 use crate::pictures::PictureError;
@@ -116,6 +122,8 @@ struct PresetInfo {
     name: String,
     /// The id of the effect it uses.
     effect: String,
+    /// How many layers the look has.
+    layers: usize,
     brightness: f32,
     gamma: f32,
 }
@@ -140,7 +148,13 @@ pub fn state_json(app: &App) -> String {
         presets: app.persist.read(|c| {
             c.presets
                 .iter()
-                .map(|(name, p)| PresetInfo { name: name.clone(), effect: p.effect.id.clone(), brightness: p.brightness, gamma: p.gamma })
+                .map(|(name, p)| PresetInfo {
+                    name: name.clone(),
+                    effect: p.effect.id.clone(),
+                    layers: p.layers.len().max(1),
+                    brightness: p.brightness,
+                    gamma: p.gamma,
+                })
                 .collect()
         }),
         layouts: app.persist.read(|c| {
@@ -183,14 +197,97 @@ struct SetEffectBody {
     params: BTreeMap<String, ParamValue>,
 }
 
-async fn set_effect(State(app): State<Arc<App>>, req: Result<Json<SetEffectBody>, JsonRejection>) -> ApiResult<StatusCode> {
+/// `?layer=ID` says which layer an effect request is about. Left out, it is the bottom layer.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LayerQuery {
+    layer: Option<u32>,
+}
+
+fn layer_of(query: Result<Query<LayerQuery>, QueryRejection>) -> ApiResult<Option<u32>> {
+    query.map(|Query(q)| q.layer).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.body_text()))
+}
+
+async fn set_effect(
+    State(app): State<Arc<App>>,
+    query: Result<Query<LayerQuery>, QueryRejection>,
+    req: Result<Json<SetEffectBody>, JsonRejection>,
+) -> ApiResult<StatusCode> {
+    let layer = layer_of(query)?;
     let SetEffectBody { id, params } = body(req)?;
-    app.engine.send(Command::SetEffect { id, params }).await?;
+    app.engine.send(Command::SetEffect { id, params, layer }).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn set_params(State(app): State<Arc<App>>, req: Result<Json<BTreeMap<String, ParamValue>>, JsonRejection>) -> ApiResult<StatusCode> {
-    app.engine.send(Command::SetParams(body(req)?)).await?;
+async fn set_params(
+    State(app): State<Arc<App>>,
+    query: Result<Query<LayerQuery>, QueryRejection>,
+    req: Result<Json<BTreeMap<String, ParamValue>>, JsonRejection>,
+) -> ApiResult<StatusCode> {
+    let layer = layer_of(query)?;
+    app.engine.send(Command::SetParams { params: body(req)?, layer }).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---- layers ----------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AddLayerBody {
+    /// The effect the new layer shows. Left out: a solid colour.
+    effect: Option<String>,
+}
+
+/// Adds a layer on top of the others. Answers `201` with `{"id": N}`, the new layer's id.
+async fn add_layer(
+    State(app): State<Arc<App>>,
+    req: Result<Json<AddLayerBody>, JsonRejection>,
+) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
+    let effect = body(req)?.effect.unwrap_or_else(|| "solid".to_string());
+    app.engine.send(Command::AddLayer { effect }).await?;
+    let id = app.engine.snapshot().layers.last().map(|l| l.id);
+    Ok((StatusCode::CREATED, Json(serde_json::json!({ "id": id }))))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LayerPatchBody {
+    name: Option<String>,
+    enabled: Option<bool>,
+    blend: Option<BlendMode>,
+    /// 0 to 1.
+    opacity: Option<f32>,
+    /// The devices (or parts) it is aimed at; an empty list means every device.
+    targets: Option<Vec<String>>,
+}
+
+async fn patch_layer(
+    State(app): State<Arc<App>>,
+    Path(id): Path<u32>,
+    req: Result<Json<LayerPatchBody>, JsonRejection>,
+) -> ApiResult<StatusCode> {
+    let LayerPatchBody { name, enabled, blend, opacity, targets } = body(req)?;
+    app.engine.send(Command::PatchLayer { id, patch: LayerPatch { name, enabled, blend, opacity, targets } }).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_layer(State(app): State<Arc<App>>, Path(id): Path<u32>) -> ApiResult<StatusCode> {
+    app.engine.send(Command::RemoveLayer(id)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MoveLayerBody {
+    to: usize,
+}
+
+async fn move_layer(
+    State(app): State<Arc<App>>,
+    Path(id): Path<u32>,
+    req: Result<Json<MoveLayerBody>, JsonRejection>,
+) -> ApiResult<StatusCode> {
+    app.engine.send(Command::MoveLayer { id, to: body(req)?.to }).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -370,6 +467,18 @@ async fn save_preset(State(app): State<Arc<App>>, Path(name): Path<String>) -> A
     let look = app.engine.snapshot();
     let preset = PresetConfig {
         effect: EffectConfig { id: look.effect.id.into(), params: look.effect.values.clone() },
+        layers: look
+            .layers
+            .iter()
+            .map(|l| LayerConfig {
+                name: l.name.clone(),
+                enabled: l.enabled,
+                effect: EffectConfig { id: l.effect.id.into(), params: l.effect.values.clone() },
+                blend: l.blend,
+                opacity: l.opacity,
+                targets: l.targets.clone(),
+            })
+            .collect(),
         brightness: look.brightness,
         gamma: look.gamma,
     };
@@ -385,7 +494,9 @@ async fn save_preset(State(app): State<Arc<App>>, Path(name): Path<String>) -> A
 
 async fn apply_preset(State(app): State<Arc<App>>, Path(name): Path<String>) -> ApiResult<StatusCode> {
     let preset = app.persist.read(|c| c.presets.get(&name).cloned()).ok_or_else(|| missing("preset", &name))?;
-    app.engine.send(Command::SetEffect { id: preset.effect.id, params: preset.effect.params }).await?;
+    // The whole stack. A look saved before layers existed has none: it is one layer showing its effect.
+    let layers = if preset.layers.is_empty() { vec![LayerConfig::from_effect(preset.effect)] } else { preset.layers };
+    app.engine.send(Command::SetLayers(layers)).await?;
     app.engine
         .send(Command::SetSettings(SettingsPatch { brightness: Some(preset.brightness), gamma: Some(preset.gamma), fps: None }))
         .await?;
@@ -556,6 +667,9 @@ pub fn router(app: Arc<App>, guard: Guard, web_dir: Option<std::path::PathBuf>) 
         .route("/api/effects", get(list_effects))
         .route("/api/effect", put(set_effect))
         .route("/api/effect/params", patch(set_params))
+        .route("/api/layers", post(add_layer))
+        .route("/api/layers/{id}", patch(patch_layer).delete(delete_layer))
+        .route("/api/layers/{id}/move", post(move_layer))
         .route("/api/settings", patch(patch_settings))
         .route("/api/devices/{id}", patch(patch_device))
         .route("/api/splits/{id}", put(put_splits))

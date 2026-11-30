@@ -114,9 +114,36 @@ export interface Backend {
   address: string | null;
 }
 
+/** How a layer's colours are laid over the layers below it. */
+export type BlendMode = 'normal' | 'add' | 'multiply' | 'screen';
+
+/** One effect laid over the layers below it. */
+export interface LayerState {
+  id: number;
+  name: string;
+  enabled: boolean;
+  blend: BlendMode;
+  /** 0 to 1. */
+  opacity: number;
+  /** The devices (or parts) it is aimed at. Empty means every device. */
+  targets: string[];
+  effect: EffectState;
+}
+
+export interface LayerPatch {
+  name?: string;
+  enabled?: boolean;
+  blend?: BlendMode;
+  opacity?: number;
+  targets?: string[];
+}
+
 export interface DaemonState {
   version: number;
+  /** The bottom layer's effect. */
   effect: EffectState;
+  /** All the layers, bottom first. */
+  layers: LayerState[];
   brightness: number;
   gamma: number;
   fps: number;
@@ -146,8 +173,10 @@ export interface ImageInfo {
 /** A saved look: an effect with its settings, and the master brightness and gamma. */
 export interface PresetInfo {
   name: string;
-  /** Id of the effect it uses. */
+  /** Id of the effect of its bottom layer. */
   effect: string;
+  /** How many layers it has. */
+  layers: number;
   brightness: number;
   gamma: number;
 }

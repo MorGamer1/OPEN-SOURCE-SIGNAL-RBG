@@ -29,7 +29,7 @@ Version 0.1. What is solid, and what is not:
 | | |
 |---|---|
 | Built in | Rust daemon, OpenRGB client, 7 effects (one shows your own pictures), web UI, REST + WebSocket API |
-| Tested | 214 Rust tests, 57 web unit tests, browser walk-throughs against the real daemon and a pretend OpenRGB |
+| Tested | 245 Rust tests, 64 web unit tests, browser walk-throughs against the real daemon and a pretend OpenRGB |
 | **Not tested** | A real OpenRGB server and real hardware. The OpenRGB client was written from OpenRGB's published protocol and checked against a mock server written for this project. |
 | **Not tested** | Windows and macOS. Everything was built and run on Linux. The code has no Linux-only parts, but nobody has tried yet. |
 | Not built yet | Running SignalRGB-style HTML "lightscript" effects, talking to USB devices directly, login (see [Roadmap](#roadmap)) |
@@ -162,6 +162,30 @@ master brightness and gamma) under a name, and **Layouts** saves where every dev
 plot, which are lit, and how devices are split into parts. Click a saved name to apply it; Delete
 asks twice. Saving under a name that exists replaces it.
 
+### Layers
+
+A **layer** is one effect laid over the layers below it. In the left column, **Layers** lists them
+top first (like layers in a design tool); **Add layer** puts a new one on top. Pick a layer and the
+effect list and settings below it change that layer. Each layer has:
+
+- an **on/off switch**, so you can try a look with and without it;
+- a **blend mode**: *Normal* covers what is below it (as much as its opacity says), *Add* adds light
+  (good for a glow over a background), *Multiply* darkens and lets black cut holes (good as a mask),
+  *Screen* lightens and lets black change nothing;
+- an **opacity**, 0 to 100 %. On the bottom layer it simply dims;
+- **Shows on**: every device, or only the devices you tick. Ticking a device that is split into parts
+  has a "(all parts)" entry for the whole thing, and each part can be ticked on its own. A device
+  that no layer shows on stays dark.
+
+For example: a slow rainbow on the bottom layer for everything, and on top a solid colour with *Add*
+at 40 % that shows only on the fans. **Move up** and **Move down** change the order; **Remove**
+asks twice and the last layer cannot be removed. There can be 16 layers.
+
+**Presets** save the whole stack (all layers, with their blend, opacity and targets), and applying
+one restores it. A preset or settings file from before layers existed has one effect: it loads as one
+layer. In the settings file the layers are `layers`, bottom first, and `effect` keeps naming the
+bottom layer's effect; if `layers` is there it wins.
+
 ### Pictures and animated GIFs
 
 Choose the **Picture** effect, then **Upload a picture** in its settings (PNG, JPEG, GIF, WebP,
@@ -188,10 +212,11 @@ Limits: 24 pictures, 24 MB each, 160 MB together.
 
 | Where | What you do |
 |---|---|
-| Left, **Effects** | Choose the effect. |
+| Left, **Layers** | The stack of effects: add, switch off, blend, set opacity, choose which devices each shows on, reorder. |
+| Left, **Effects** | Choose the effect of the layer picked above. |
 | Left, **Devices** | See every connection and device. Switch a device off with its switch. Add or remove connections. |
 | Centre, the plot | Your devices on the canvas. Drag to move, drag the corner to resize. Shift snaps to a grid of 5. With a device selected: arrow keys nudge by 1 (Shift: 10), `+` and `-` resize. |
-| Right, top | The effect's own settings. **Reset** puts them back to the defaults. |
+| Right, top | The settings of the picked layer's effect. **Reset** puts them back to the defaults. |
 | Right, below | The selected device: on/off, exact X and Y, size, brightness. |
 | Top bar | Master brightness. The gear opens gamma, effect frame rate and device update rate. |
 
@@ -225,7 +250,11 @@ defaults and out-of-range numbers are clamped.
     { "kind": "openrgb", "id": "openrgb", "host": "127.0.0.1", "port": 6742 },
     { "kind": "openrgb", "id": "desk-pc", "host": "192.168.1.20" }
   ],
-  "effect": { "id": "plasma", "params": { "speed": 4 } }
+  "effect": { "id": "plasma", "params": { "speed": 4 } },
+  "layers": [
+    { "name": "Base", "enabled": true, "effect": { "id": "plasma", "params": { "speed": 4 } }, "blend": "normal", "opacity": 1.0, "targets": [] },
+    { "name": "Glow", "enabled": true, "effect": { "id": "solid", "params": { "color": "#ff0000" } }, "blend": "add", "opacity": 0.4, "targets": ["openrgb:msi-mystic-light~fan-1"] }
+  ]
 }
 ```
 

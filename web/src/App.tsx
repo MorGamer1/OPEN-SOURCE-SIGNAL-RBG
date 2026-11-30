@@ -7,6 +7,7 @@ import { SavedList } from './components/SavedList';
 import { DevicePanel } from './components/DevicePanel';
 import { EffectList } from './components/EffectList';
 import { EffectPanel } from './components/EffectPanel';
+import { LayersPanel } from './components/LayersPanel';
 import { Plot } from './components/Plot';
 import type { PlotDevice } from './components/plotRender';
 import { TopBar } from './components/TopBar';
@@ -14,6 +15,7 @@ import { Lamp } from './components/ui';
 import { describeError, useToast } from './state/toasts';
 import { useDaemon, useEffectCatalogue, type Link } from './state/useDaemon';
 import { useLayoutEditing } from './state/useLayoutEditing';
+import { pickLayer } from './lib/layers';
 
 const NO_DEVICES: DaemonState['devices'] = [];
 
@@ -23,6 +25,7 @@ export default function App() {
   const toast = useToast();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [dialog, setDialog] = useState<ConnectionKind | null>(null);
+  const [layerId, setLayerId] = useState<number | null>(null);
   const editing = useLayoutEditing(state?.devices ?? NO_DEVICES);
 
   // Remember which physical device the selection belongs to: when it is split into parts (or put
@@ -50,6 +53,10 @@ export default function App() {
   if (!state) return <Offline link={link} />;
 
   const selected = devices.find((d) => d.id === selectedId) ?? null;
+  const layers = state.layers ?? [];
+  // The layer the effect list and settings change: the one picked, or the bottom one.
+  const layer = pickLayer(layers, layerId);
+  const layerEffect = layer?.effect ?? state.effect;
   const empty = devices.length === 0;
 
   return (
@@ -89,11 +96,14 @@ export default function App() {
             plot, the selected device, effects, effect settings, devices. From md up they are the two side columns. */}
         <div className="contents md:block md:min-h-0 md:border-t md:border-r md:border-hairline md:bg-panel wide:col-start-1 wide:row-start-1 wide:overflow-y-auto wide:border-t-0">
           <div className="order-3 border-t border-hairline bg-panel md:order-none md:border-t-0 md:bg-transparent">
+            <LayersPanel layers={layers} devices={devices} selectedId={layer?.id ?? null} onSelect={setLayerId} />
+          </div>
+          <div className="order-3 border-t border-hairline bg-panel md:order-none md:border-t-0 md:bg-transparent">
             <EffectList
               effects={effects}
-              currentId={state.effect.id}
+              currentId={layerEffect.id}
               onSelect={(id) => {
-                api.setEffect(id).catch((e: unknown) => toast(describeError(e)));
+                api.setEffect(id, undefined, layer?.id).catch((e: unknown) => toast(describeError(e)));
               }}
             />
           </div>
@@ -104,8 +114,8 @@ export default function App() {
             <SavedList
               title="Presets"
               noun="preset"
-              hint="A look: the effect with its settings, and the master brightness and gamma."
-              items={(state.presets ?? []).map((p) => ({ name: p.name, detail: `${effects.find((e) => e.id === p.effect)?.name ?? p.effect}, ${Math.round(p.brightness * 100)}%` }))}
+              hint="A look: all the layers with their settings, and the master brightness and gamma."
+              items={(state.presets ?? []).map((p) => ({ name: p.name, detail: `${p.layers > 1 ? `${p.layers} layers` : (effects.find((e) => e.id === p.effect)?.name ?? p.effect)}, ${Math.round(p.brightness * 100)}%` }))}
               onSave={api.savePreset}
               onApply={api.applyPreset}
               onDelete={api.deletePreset}
@@ -126,7 +136,7 @@ export default function App() {
 
         <div className="contents md:block md:min-h-0 md:border-t md:border-hairline md:bg-panel wide:col-start-3 wide:row-start-1 wide:overflow-y-auto wide:border-t-0 wide:border-l">
           <div className="order-4 border-t border-hairline bg-panel md:order-none md:border-t-0 md:bg-transparent">
-            <EffectPanel effect={state.effect} images={state.images ?? []} />
+            <EffectPanel effect={layerEffect} images={state.images ?? []} layerId={layer?.id} layerName={layers.length > 1 ? layer?.name : undefined} />
           </div>
           <div className={`order-2 border-t border-hairline bg-panel md:order-none md:border-t-0 md:bg-transparent ${selected ? '' : 'max-md:hidden'}`}>
             <DevicePanel device={selected} placement={selected ? placementOf(selected) : null} editing={editing} splits={state.splits ?? {}} />

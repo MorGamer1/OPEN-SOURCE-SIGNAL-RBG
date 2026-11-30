@@ -829,7 +829,12 @@ async fn a_preset_whose_effect_is_gone_changes_nothing() {
     let r = rig_with(vec![TestController::strip()], |cfg| {
         cfg.presets.insert(
             "Old".into(),
-            PresetConfig { effect: EffectConfig { id: "no_such_effect".into(), params: Default::default() }, brightness: 0.2, gamma: 2.0 },
+            PresetConfig {
+                effect: EffectConfig { id: "no_such_effect".into(), params: Default::default() },
+                layers: Vec::new(),
+                brightness: 0.2,
+                gamma: 2.0,
+            },
         );
     })
     .await;
@@ -1343,6 +1348,298 @@ async fn pictures_survive_a_restart_when_settings_are_saved() {
         .unwrap();
     assert_eq!(router.oneshot(req).await.unwrap().status(), StatusCode::NO_CONTENT);
     assert_eq!(std::fs::read_dir(dir.join("images")).unwrap().flatten().count(), 0);
+    daemon.shutdown().await;
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Layers
+// ---------------------------------------------------------------------------------------------
+
+fn layer_ids(state: &Value) -> Vec<u64> {
+    state["layers"].as_array().unwrap().iter().map(|l| l["id"].as_u64().unwrap()).collect()
+}
+
+impl Rig {
+    async fn add_layer(&self, effect: &str) -> u64 {
+        let (s, b) = self.call(Method::POST, "/api/layers", Some(json!({"effect": effect}))).await;
+        assert_eq!(s, StatusCode::CREATED, "{b}");
+        serde_json::from_str::<Value>(&b).unwrap()["id"].as_u64().expect("the new layer's id")
+    }
+
+    async fn solid_layer(&self, layer: u64, hex: &str) {
+        let (s, b) =
+            self.call(Method::PUT, &format!("/api/effect?layer={layer}"), Some(json!({"id": "solid", "params": {"color": hex}}))).await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    }
+
+    async fn patch_layer(&self, layer: u64, body: Value) {
+        let (s, b) = self.call(Method::PATCH, &format!("/api/layers/{layer}"), Some(body)).await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    }
+}
+
+#[tokio::test]
+async fn the_effect_is_the_bottom_layer_and_every_old_request_still_means_that() {
+    let mut r = rig(vec![TestController::strip()]).await;
+    let state = r.wait_state("connected", connected(1)).await;
+    assert_eq!(state["layers"].as_array().unwrap().len(), 1, "one layer, as before");
+    assert_eq!(state["layers"][0]["effect"]["id"], state["effect"]["id"]);
+    assert_eq!(state["layers"][0]["blend"], "normal");
+    assert_eq!(state["layers"][0]["opacity"], 1.0);
+    assert_eq!(state["layers"][0]["enabled"], true);
+    assert_eq!(state["layers"][0]["targets"], json!([]));
+
+    r.solid("#102030").await;
+    expect_frame(&mut r.mock, 0, [0x10, 0x20, 0x30], 3).await;
+    let (s, b) = r.call(Method::PATCH, "/api/effect/params", Some(json!({"color": "#405060"}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    expect_frame(&mut r.mock, 0, [0x40, 0x50, 0x60], 3).await;
+    assert_eq!(r.state()["layers"][0]["effect"]["values"]["color"], "#405060", "it was the bottom layer that changed");
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_layer_can_be_aimed_at_one_device() {
+    let mut r = rig(vec![TestController::keyboard(), TestController::strip()]).await;
+    r.wait_state("connected", connected(2)).await;
+    r.solid("#0000ff").await;
+    expect_frame(&mut r.mock, 0, [0, 0, 255], 10).await;
+    expect_frame(&mut r.mock, 1, [0, 0, 255], 3).await;
+
+    let top = r.add_layer("solid").await;
+    r.solid_layer(top, "#ff0000").await;
+    r.patch_layer(top, json!({"targets": ["rig:test-strip"]})).await;
+    expect_frame(&mut r.mock, 1, [255, 0, 0], 3).await;
+    r.mock.drain_packets();
+    sleep(Duration::from_millis(250)).await;
+    while let Some(p) = r.mock.try_next_packet(UPDATELEDS, Duration::from_millis(5)).await {
+        if p.dev == 0 {
+            assert_eq!(colors_of(&p), vec![[0, 0, 255]; 10], "the keyboard keeps the base layer only");
+        }
+    }
+    let state = r.state();
+    assert_eq!(state["layers"][1]["targets"], json!(["rig:test-strip"]));
+    assert_eq!(state["effect"]["id"], state["layers"][0]["effect"]["id"], "the top-level effect is still the bottom layer");
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn blend_and_opacity_decide_how_layers_mix() {
+    let mut r = rig(vec![TestController::strip()]).await;
+    r.wait_state("connected", connected(1)).await;
+    r.solid("#0000ff").await;
+    let top = r.add_layer("solid").await;
+    r.solid_layer(top, "#ff0000").await;
+    expect_frame(&mut r.mock, 0, [255, 0, 0], 3).await;
+
+    r.patch_layer(top, json!({"opacity": 0.5})).await;
+    expect_frame(&mut r.mock, 0, [128, 0, 128], 3).await;
+    r.patch_layer(top, json!({"blend": "add", "opacity": 1.0})).await;
+    expect_frame(&mut r.mock, 0, [255, 0, 255], 3).await;
+    r.patch_layer(top, json!({"blend": "multiply"})).await;
+    expect_frame(&mut r.mock, 0, [0, 0, 0], 3).await;
+    r.patch_layer(top, json!({"blend": "screen"})).await;
+    expect_frame(&mut r.mock, 0, [255, 0, 255], 3).await;
+    // Switching the layer off leaves only the base.
+    r.patch_layer(top, json!({"enabled": false})).await;
+    expect_frame(&mut r.mock, 0, [0, 0, 255], 3).await;
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn layers_can_be_added_renamed_moved_and_removed() {
+    let r = rig(vec![TestController::strip()]).await;
+    r.wait_state("connected", connected(1)).await;
+    let base = layer_ids(&r.state())[0];
+    let b = r.add_layer("plasma").await;
+    let c = r.add_layer("solid").await;
+    assert_eq!(layer_ids(&r.state()), vec![base, b, c], "new layers go on top");
+    assert_eq!(r.state()["layers"][1]["effect"]["id"], "plasma");
+    assert_eq!((r.state()["layers"][1]["name"].as_str(), r.state()["layers"][2]["name"].as_str()), (Some("Layer 2"), Some("Layer 3")));
+
+    r.patch_layer(c, json!({"name": "  Glow  "})).await;
+    assert_eq!(r.state()["layers"][2]["name"], "Glow");
+
+    let (s, body) = r.call(Method::POST, &format!("/api/layers/{c}/move"), Some(json!({"to": 0}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(layer_ids(&r.state()), vec![c, base, b]);
+    assert_eq!(r.state()["effect"]["id"], "solid", "the bottom layer is whatever is at the bottom now");
+
+    let (s, body) = r.call(Method::DELETE, &format!("/api/layers/{b}"), None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(layer_ids(&r.state()), vec![c, base]);
+    assert!(r.daemon.app.persist.read(|cfg| cfg.layers.len()) == 2, "and the stack is saved");
+
+    // Effect requests can name a layer, and a layer that is not there is a 404.
+    let (s, body) = r.call(Method::PATCH, &format!("/api/effect/params?layer={base}"), Some(json!({"speed": 9}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{body}");
+    let (s, body) = r.call(Method::PATCH, "/api/effect/params?layer=9999", Some(json!({"speed": 9}))).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{body}");
+    assert!(body.contains("no layer 9999"), "{body}");
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn bad_layer_requests_are_refused_in_plain_words_and_change_nothing() {
+    let r = rig(vec![TestController::strip()]).await;
+    r.wait_state("connected", connected(1)).await;
+    let base = layer_ids(&r.state())[0];
+    let before = r.state()["layers"].clone();
+
+    let (s, b) = r.call(Method::DELETE, &format!("/api/layers/{base}"), None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    assert!(b.contains("at least one layer"), "{b}");
+    let (s, b) = r.call(Method::DELETE, "/api/layers/9999", None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{b}");
+    let (s, b) = r.call(Method::POST, "/api/layers/9999/move", Some(json!({"to": 0}))).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{b}");
+    let (s, b) = r.call(Method::POST, "/api/layers", Some(json!({"effect": "no_such_effect"}))).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{b}");
+    assert!(b.contains("unknown effect"), "{b}");
+    for bad in [
+        json!({"blend": "dodge"}),
+        json!({"name": "   "}),
+        json!({"name": "x".repeat(41)}),
+        json!({"opacity": "half"}),
+        json!({"targets": (0..65).map(|i| format!("d{i}")).collect::<Vec<_>>()}),
+        json!({"colour": "red"}),
+    ] {
+        let (s, b) = r.call(Method::PATCH, &format!("/api/layers/{base}"), Some(bad.clone())).await;
+        assert!(s.is_client_error(), "{bad}: {s} {b}");
+    }
+    assert_eq!(r.state()["layers"], before, "nothing changed");
+
+    // At most 16 layers.
+    for _ in 1..16 {
+        r.add_layer("solid").await;
+    }
+    let (s, b) = r.call(Method::POST, "/api/layers", Some(json!({"effect": "solid"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    assert!(b.contains("at most 16"), "{b}");
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_layer_aimed_at_a_device_reaches_all_its_parts() {
+    let mut r = rig(vec![TestController::keyboard()]).await;
+    r.wait_state("connected", connected(1)).await;
+    r.solid("#0000ff").await;
+    let (s, b) = r.call(Method::PUT, "/api/splits/rig:test-keyboard", Some(parts_body())).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    r.wait_state("two parts", |s| device(s, "rig:test-keyboard~keys").is_some()).await;
+
+    let top = r.add_layer("solid").await;
+    r.solid_layer(top, "#ff0000").await;
+    // Aimed at the whole keyboard: both parts. Aimed at one part: only its LEDs; the other part
+    // still has the base layer, which is aimed at every device.
+    r.patch_layer(top, json!({"targets": ["rig:test-keyboard"]})).await;
+    expect_frame(&mut r.mock, 0, [255, 0, 0], 10).await;
+    r.patch_layer(top, json!({"targets": ["rig:test-keyboard~keys"]})).await;
+    let mut want = vec![[255, 0, 0]; 5];
+    want.extend(vec![[0, 0, 255]; 5]);
+    expect_colours(&mut r.mock, 0, want).await;
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_look_saves_the_whole_stack_and_an_old_look_is_one_layer() {
+    let mut r = rig(vec![TestController::strip()]).await;
+    r.wait_state("connected", connected(1)).await;
+    r.solid("#0000ff").await;
+    let top = r.add_layer("solid").await;
+    r.solid_layer(top, "#ff0000").await;
+    r.patch_layer(top, json!({"blend": "add", "opacity": 0.5, "name": "Glow", "targets": ["rig:test-strip"]})).await;
+    expect_frame(&mut r.mock, 0, [128, 0, 255], 3).await;
+    let (s, b) = r.call(Method::PUT, "/api/presets/Two%20layers", None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    assert_eq!(r.state()["presets"][0]["layers"], 2, "the list says how many layers a look has");
+
+    // Take everything apart, then apply it: the stack comes back as it was.
+    let (s, _) = r.call(Method::DELETE, &format!("/api/layers/{top}"), None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    r.solid("#00ff00").await;
+    expect_frame(&mut r.mock, 0, [0, 255, 0], 3).await;
+    let (s, b) = r.call(Method::POST, "/api/presets/Two%20layers/apply", None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    expect_frame(&mut r.mock, 0, [128, 0, 255], 3).await;
+    let state = r.state();
+    assert_eq!(state["layers"].as_array().unwrap().len(), 2);
+    assert_eq!((state["layers"][1]["name"].as_str(), state["layers"][1]["blend"].as_str()), (Some("Glow"), Some("add")));
+    assert_eq!(state["layers"][1]["targets"], json!(["rig:test-strip"]));
+
+    // A look saved before layers existed has no stack: it applies as one layer, and drops the others.
+    r.daemon.app.persist.update(|c| {
+        c.presets.insert(
+            "Old".into(),
+            lumen_daemon::config::PresetConfig {
+                effect: lumen_daemon::config::EffectConfig {
+                    id: "solid".into(),
+                    params: [("color".to_string(), lumen_core::ParamValue::Text("#ffff00".into()))].into(),
+                },
+                ..Default::default()
+            },
+        );
+    });
+    let (s, b) = r.call(Method::POST, "/api/presets/Old/apply", None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    expect_frame(&mut r.mock, 0, [255, 255, 0], 3).await;
+    assert_eq!(r.state()["layers"].as_array().unwrap().len(), 1);
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn layers_survive_a_restart_and_an_old_settings_file_has_one() {
+    let dir = std::env::temp_dir().join(format!("openlumen-e2e-layers-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = dir.join("config.json");
+    let mock = MockServer::start(MockConfig::new(5, vec![TestController::strip()])).await;
+    let start = || {
+        let mut cfg = Config::load(&config).unwrap();
+        cfg.listen = "127.0.0.1:0".into();
+        cfg.backends = vec![BackendConfig::Openrgb { id: "rig".into(), host: "127.0.0.1".into(), port: mock.addr.port() }];
+        let persist = Persist::new(Some(config.clone()), cfg);
+        async move { Daemon::start(persist, StartOptions::default()).await.expect("daemon starts") }
+    };
+    let state_of = |d: &Daemon| -> Value { serde_json::from_str(&api::state_json(&d.app)).unwrap() };
+
+    // A settings file from before layers: just an effect. It becomes one layer.
+    std::fs::write(&config, r##"{"effect": {"id": "solid", "params": {"color": "#123456"}}}"##).unwrap();
+    let daemon = start().await;
+    let state = state_of(&daemon);
+    assert_eq!(state["layers"].as_array().unwrap().len(), 1);
+    assert_eq!(state["layers"][0]["effect"]["values"]["color"], "#123456");
+
+    // Add a layer and shut down; the next start has both.
+    let router = api::router(daemon.app.clone(), Guard::new(&daemon.addr, &[]), None);
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/layers")
+        .header("host", daemon.addr.to_string())
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"effect": "plasma"}"#))
+        .unwrap();
+    assert_eq!(router.oneshot(req).await.unwrap().status(), StatusCode::CREATED);
+    daemon.shutdown().await;
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    assert_eq!(saved["layers"].as_array().unwrap().len(), 2, "the stack is in the file");
+    assert_eq!(saved["effect"]["id"], "solid", "and `effect` still says what the bottom layer is");
+
+    let daemon = start().await;
+    let state = state_of(&daemon);
+    assert_eq!(state["layers"].as_array().unwrap().len(), 2);
+    assert_eq!(state["layers"][1]["effect"]["id"], "plasma");
+    daemon.shutdown().await;
+
+    // A layer whose effect no longer exists is left out; the others stay.
+    let mut cfg = Config::load(&config).unwrap();
+    cfg.layers[1].effect.id = "effect_from_the_future".into();
+    cfg.save(&config).unwrap();
+    let daemon = start().await;
+    let state = state_of(&daemon);
+    assert_eq!(state["layers"].as_array().unwrap().len(), 1);
+    assert_eq!(state["layers"][0]["effect"]["values"]["color"], "#123456");
     daemon.shutdown().await;
     std::fs::remove_dir_all(&dir).unwrap();
 }
