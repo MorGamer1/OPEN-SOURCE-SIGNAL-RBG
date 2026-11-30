@@ -1,4 +1,4 @@
-import type { DaemonState, DevicePatch, EffectInfo, LayerPatch, LocateRun, NewBackend, ParamValue, PartConfig, SettingsPatch } from './types';
+import type { AudioSource, DaemonState, DevicePatch, EffectInfo, LayerPatch, LocateRun, NewBackend, ParamValue, PartConfig, SettingsPatch } from './types';
 
 /** A request the daemon refused. `message` is the daemon's own explanation. */
 export class ApiError extends Error {
@@ -79,6 +79,8 @@ export const api = {
     if (size.delays.length > 1) query.set('delays', size.delays.join(','));
     return send('PUT', `/api/images/${encodeURIComponent(name)}?${query}`, rgb);
   },
+  /** Chooses what the sound effects listen to. */
+  setAudioSource: (source: AudioSource) => send('PUT', '/api/audio', { source }),
   deleteImage: (name: string) => send('DELETE', `/api/images/${encodeURIComponent(name)}`),
   resetLayout: () => send('POST', '/api/layout/reset'),
   /** Saves the current look under a name (replacing one with that name). */

@@ -267,6 +267,8 @@ pub struct Config {
     pub effect: EffectConfig,
     /// The layers, bottom first. When this is empty the look is the single effect in `effect`.
     pub layers: Vec<LayerConfig>,
+    /// Listening to the sound playing on the computer, for the effects that follow it.
+    pub audio: crate::audio::AudioConfig,
     pub devices: BTreeMap<String, DeviceConfig>,
     /// Devices split into parts, by the id of the device that is split.
     pub splits: BTreeMap<String, Vec<PartConfig>>,
@@ -289,6 +291,7 @@ impl Default for Config {
             backends: vec![BackendConfig::Openrgb { id: "openrgb".into(), host: default_host(), port: default_port() }],
             effect: EffectConfig::default(),
             layers: Vec::new(),
+            audio: crate::audio::AudioConfig::default(),
             devices: BTreeMap::new(),
             splits: BTreeMap::new(),
             presets: BTreeMap::new(),

@@ -2,6 +2,8 @@
 //!
 //! Pipeline: `effect -> canvas -> per-device LED sampling -> brightness/gamma`.
 
+pub mod audio;
+pub mod audio_fx;
 pub mod blend;
 pub mod canvas;
 pub mod color;
@@ -12,6 +14,7 @@ pub mod layout;
 pub mod params;
 pub mod scene;
 
+pub use audio::{AudioFeed, Levels};
 pub use blend::BlendMode;
 pub use canvas::{Canvas, CANVAS_HEIGHT, CANVAS_WIDTH};
 pub use color::Rgb;

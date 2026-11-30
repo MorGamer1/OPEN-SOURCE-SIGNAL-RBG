@@ -17,6 +17,7 @@
 //! PUT    /api/presets/{name}    save the current look; POST .../apply, DELETE
 //! PUT    /api/layouts/{name}    save the current arrangement; POST .../apply, DELETE
 //! POST   /api/layout/reset      pack all devices onto the canvas again
+//! PUT    /api/audio             {"source": "system" | "demo"}        what the sound effects listen to
 //! PUT    /api/images/{name}     ?width&height&delays, body: raw RGB frames  keep a picture; DELETE removes it
 //! GET    /api/backends          connection status of every backend
 //! POST   /api/backends          {"kind": "openrgb", "host": "...", "port": 6742} or {"kind": "sim"}
@@ -44,6 +45,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tower_http::services::ServeDir;
 
 use crate::app::App;
+use crate::audio::{AudioSource, AudioStatus};
 use crate::backends::{BackendError, BackendStatus, LocateError, LocateSpec};
 use crate::config::{
     clean_name, validate_parts, BackendConfig, EffectConfig, LayerConfig, LayoutConfig, PartConfig, PresetConfig, MAX_SAVED,
@@ -115,6 +117,8 @@ struct FullState<'a> {
     layouts: Vec<LayoutInfo>,
     /// Pictures the picture effect can show.
     images: Vec<ImageInfo>,
+    /// Listening to the sound playing on the computer.
+    audio: AudioStatus,
 }
 
 #[derive(Serialize)]
@@ -141,6 +145,7 @@ pub fn state_json(app: &App) -> String {
     let snapshot = app.engine.snapshot();
     let full = FullState {
         images: app.pictures.library().list(),
+        audio: app.audio.status(),
         snapshot: &snapshot,
         settings: Settings { device_fps: app.persist.read(|c| c.device_fps) },
         backends: app.manager.statuses(),
@@ -180,11 +185,18 @@ struct EffectInfo {
     id: &'static str,
     name: &'static str,
     description: &'static str,
+    /// Whether it follows the sound playing on the computer.
+    audio: bool,
     specs: Vec<ParamSpec>,
 }
 
 async fn list_effects() -> Json<Vec<EffectInfo>> {
-    Json(REGISTRY.iter().map(|d| EffectInfo { id: d.id, name: d.name, description: d.description, specs: (d.specs)() }).collect())
+    Json(
+        REGISTRY
+            .iter()
+            .map(|d| EffectInfo { id: d.id, name: d.name, description: d.description, audio: d.audio, specs: (d.specs)() })
+            .collect(),
+    )
 }
 
 // ---- commands --------------------------------------------------------------------------
@@ -381,6 +393,23 @@ fn locate(app: &App, id: &str, spec: Option<LocateSpec>) -> ApiResult<StatusCode
             Err(ApiError::new(StatusCode::NOT_FOUND, format!("there is no connected device '{id}' to light; is OpenRGB connected?")))
         }
     }
+}
+
+// ---- sound -----------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AudioBody {
+    source: AudioSource,
+}
+
+/// Chooses what the sound effects listen to: the sound playing on the computer, or a made-up demo.
+async fn put_audio(State(app): State<Arc<App>>, req: Result<Json<AudioBody>, JsonRejection>) -> ApiResult<StatusCode> {
+    let source = body(req)?.source;
+    app.audio.set_source(source);
+    app.persist.update(|c| c.audio.source = source);
+    let _ = app.changes.send(());
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // ---- pictures --------------------------------------------------------------------------
@@ -667,6 +696,7 @@ pub fn router(app: Arc<App>, guard: Guard, web_dir: Option<std::path::PathBuf>) 
         .route("/api/effects", get(list_effects))
         .route("/api/effect", put(set_effect))
         .route("/api/effect/params", patch(set_params))
+        .route("/api/audio", put(put_audio))
         .route("/api/layers", post(add_layer))
         .route("/api/layers/{id}", patch(patch_layer).delete(delete_layer))
         .route("/api/layers/{id}/move", post(move_layer))

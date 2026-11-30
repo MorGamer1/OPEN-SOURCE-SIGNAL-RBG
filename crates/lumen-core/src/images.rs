@@ -260,6 +260,8 @@ impl ImageLibrary {
 #[derive(Clone, Debug, Default)]
 pub struct Assets {
     pub images: Arc<ImageLibrary>,
+    /// What the sound playing on the computer is doing (silence unless something captures it).
+    pub audio: Arc<crate::audio::AudioFeed>,
 }
 
 #[cfg(test)]

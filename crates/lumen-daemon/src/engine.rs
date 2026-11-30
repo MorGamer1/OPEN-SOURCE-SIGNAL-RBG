@@ -23,6 +23,7 @@ use lumen_core::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, oneshot, watch};
 
+use crate::audio::AudioManager;
 use crate::config::{DeviceConfig, EffectConfig, LayerConfig};
 use crate::hub::{ControllerRef, DeviceInfo, Hub};
 use crate::persist::Persist;
@@ -115,6 +116,8 @@ pub struct EffectState {
     pub id: &'static str,
     pub name: &'static str,
     pub description: &'static str,
+    /// Whether it follows the sound playing on the computer.
+    pub audio: bool,
     pub specs: Vec<ParamSpec>,
     pub values: BTreeMap<String, ParamValue>,
 }
@@ -177,6 +180,8 @@ pub struct Snapshot {
 
 pub struct Engine {
     scene: Scene,
+    /// Listens to the sound playing on the computer while a shown layer follows it.
+    audio: Arc<AudioManager>,
     hub: Arc<Hub>,
     persist: Arc<Persist>,
     /// Remembered placement for every device ever seen, including ones now unplugged.
@@ -252,6 +257,7 @@ fn effect_state(layer: &lumen_core::Layer) -> EffectState {
         id: def.id,
         name: def.name,
         description: def.description,
+        audio: def.audio,
         specs: layer.params().specs().to_vec(),
         values: layer.params().values().clone(),
     }
@@ -272,6 +278,7 @@ impl Engine {
         changes: broadcast::Sender<()>,
         preview_tx: broadcast::Sender<Arc<Vec<u8>>>,
         assets: Assets,
+        audio: Arc<AudioManager>,
     ) -> Self {
         let cfg = persist.get();
         let mut scene = Scene::with_assets(assets);
@@ -303,7 +310,7 @@ impl Engine {
         let hub_events = hub.subscribe();
         let placeholder = Arc::new(Snapshot {
             version: 0,
-            effect: EffectState { id: "", name: "", description: "", specs: Vec::new(), values: BTreeMap::new() },
+            effect: EffectState { id: "", name: "", description: "", audio: false, specs: Vec::new(), values: BTreeMap::new() },
             layers: Vec::new(),
             brightness: 1.0,
             gamma: 1.0,
@@ -314,6 +321,7 @@ impl Engine {
         let (snapshot_tx, _) = watch::channel(placeholder);
         let mut engine = Self {
             scene,
+            audio,
             hub,
             persist,
             layouts: cfg.devices,
@@ -653,6 +661,8 @@ impl Engine {
             self.publish();
         }
 
+        // Listen to the sound playing on the computer only while a shown layer follows it.
+        self.audio.set_wanted(self.scene.uses_audio());
         self.scene.update(t, dt);
 
         let watching = self.preview_tx.receiver_count() > 0;
@@ -765,8 +775,9 @@ pub fn start(
     changes: broadcast::Sender<()>,
     preview_tx: broadcast::Sender<Arc<Vec<u8>>>,
     assets: Assets,
+    audio: Arc<AudioManager>,
 ) -> std::io::Result<EngineHandle> {
-    let engine = Engine::new(hub, persist, changes, preview_tx, assets);
+    let engine = Engine::new(hub, persist, changes, preview_tx, assets, audio);
     let snapshot = engine.subscribe_snapshots();
     let (commands, rx) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
@@ -781,6 +792,10 @@ mod tests {
     use crate::config::Config;
     use tokio::sync::Notify;
 
+    fn test_audio() -> Arc<AudioManager> {
+        AudioManager::new(crate::audio::AudioSource::Demo, broadcast::channel(4).0)
+    }
+
     struct Rig {
         engine: Engine,
         hub: Arc<Hub>,
@@ -794,7 +809,7 @@ mod tests {
         let persist = Persist::new(None, cfg);
         let (changes_tx, changes) = broadcast::channel(64);
         let (preview, _) = broadcast::channel(4);
-        let engine = Engine::new(hub.clone(), persist.clone(), changes_tx, preview.clone(), Assets::default());
+        let engine = Engine::new(hub.clone(), persist.clone(), changes_tx, preview.clone(), Assets::default(), test_audio());
         Rig { engine, hub, persist, preview, changes }
     }
 
@@ -1059,7 +1074,7 @@ mod tests {
         let persist = Persist::new(None, Config { fps: 60, ..Config::default() });
         let (changes, _keep) = broadcast::channel(16);
         let (preview_tx, _) = broadcast::channel(4);
-        let handle = start(hub.clone(), persist, changes, preview_tx, Assets::default()).unwrap();
+        let handle = start(hub.clone(), persist, changes, preview_tx, Assets::default(), test_audio()).unwrap();
         let rx = hub.add(device("a", 5), Arc::new(Notify::new()));
 
         handle.send(solid("#0a0b0c")).await.unwrap();
@@ -1088,7 +1103,7 @@ mod tests {
         let persist = Persist::new(None, Config { fps: 50, ..Config::default() });
         let (changes, _keep) = broadcast::channel(16);
         let (preview_tx, _) = broadcast::channel(4);
-        let handle = start(hub.clone(), persist, changes, preview_tx.clone(), Assets::default()).unwrap();
+        let handle = start(hub.clone(), persist, changes, preview_tx.clone(), Assets::default(), test_audio()).unwrap();
         let mut watcher = preview_tx.subscribe();
         // A rotating effect on a device guarantees changed frames; count preview frames
         // instead (20 per second by design) to prove the loop is alive and paced.

@@ -11,6 +11,7 @@ use tokio::sync::{broadcast, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::api;
+use crate::audio::AudioManager;
 use crate::backends::Manager;
 use crate::config::BackendConfig;
 use crate::engine::{self, EngineHandle};
@@ -26,6 +27,8 @@ pub struct App {
     pub persist: Arc<Persist>,
     /// Pictures for the image effect.
     pub pictures: Arc<PictureStore>,
+    /// Listens to the sound playing on the computer, for the effects that follow it.
+    pub audio: Arc<AudioManager>,
     /// Pinged whenever anything the UI shows may have changed.
     pub changes: broadcast::Sender<()>,
     /// Binary preview frames (only produced while somebody is subscribed).
@@ -74,7 +77,9 @@ impl Daemon {
         if loaded > 0 {
             tracing::info!("loaded {loaded} picture(s)");
         }
-        let engine = engine::start(hub.clone(), persist.clone(), changes.clone(), preview.clone(), pictures.assets())
+        let audio = AudioManager::new(cfg.audio.source, changes.clone());
+        let assets = lumen_core::Assets { audio: audio.feed(), ..pictures.assets() };
+        let engine = engine::start(hub.clone(), persist.clone(), changes.clone(), preview.clone(), assets, audio.clone())
             .context("starting the render thread")?;
         let manager = Arc::new(Manager::new(hub, changes.clone(), cfg.device_fps, cfg.splits.clone()));
         for backend in cfg.backends.iter().cloned() {
@@ -91,7 +96,7 @@ impl Daemon {
         }
 
         let (shutdown, _) = watch::channel(false);
-        let app = Arc::new(App { engine, manager, persist: persist.clone(), pictures, changes, preview, shutdown });
+        let app = Arc::new(App { engine, manager, persist: persist.clone(), pictures, audio, changes, preview, shutdown });
         let router = api::router(app.clone(), Guard::new(&addr, &cfg.allowed_origins), opts.web_dir);
 
         let (stop_server, stopped) = oneshot::channel::<()>();
@@ -126,6 +131,7 @@ impl Daemon {
             self.server.abort();
         }
         self.app.manager.stop_all();
+        self.app.audio.shutdown();
         let app = self.app.clone();
         let _ = tokio::task::spawn_blocking(move || app.engine.shutdown()).await;
         self.saver.abort();

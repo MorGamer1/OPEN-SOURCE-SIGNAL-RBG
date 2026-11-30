@@ -11,6 +11,7 @@
 
 pub mod api;
 pub mod app;
+pub mod audio;
 pub mod backends;
 pub mod config;
 pub mod engine;

@@ -136,7 +136,7 @@ export default function App() {
 
         <div className="contents md:block md:min-h-0 md:border-t md:border-hairline md:bg-panel wide:col-start-3 wide:row-start-1 wide:overflow-y-auto wide:border-t-0 wide:border-l">
           <div className="order-4 border-t border-hairline bg-panel md:order-none md:border-t-0 md:bg-transparent">
-            <EffectPanel effect={layerEffect} images={state.images ?? []} layerId={layer?.id} layerName={layers.length > 1 ? layer?.name : undefined} />
+            <EffectPanel effect={layerEffect} images={state.images ?? []} audio={state.audio} layerId={layer?.id} layerName={layers.length > 1 ? layer?.name : undefined} />
           </div>
           <div className={`order-2 border-t border-hairline bg-panel md:order-none md:border-t-0 md:bg-transparent ${selected ? '' : 'max-md:hidden'}`}>
             <DevicePanel device={selected} placement={selected ? placementOf(selected) : null} editing={editing} splits={state.splits ?? {}} />

@@ -24,6 +24,7 @@ The web UI uses nothing but this API, so anything the UI can do, a script can do
 | `PATCH /api/settings` | Master brightness, gamma, frame rates |
 | `PATCH /api/devices/{id}` | Move, resize, switch on/off, dim one device |
 | `PUT /api/splits/{id}` | Split a device into parts (fans, strips), or put it back together |
+| `PUT /api/audio` | Choose what the sound effects listen to: `{"source": "system"}` or `{"source": "demo"}` |
 | `PUT /api/images/{name}` | Keep a picture for the `image` effect (raw RGB pixels in the body). `DELETE` removes it |
 | `POST /api/locate/{id}` | Light a run of a device's LEDs and turn the rest of it off, to see where they are |
 | `DELETE /api/locate/{id}` | Hand the device back to the effect |
@@ -85,6 +86,7 @@ percent-encode it (`%3A`).
   "presets": [{ "name": "Night mode", "effect": "plasma", "brightness": 0.4, "gamma": 1.5 }],
   "layouts": [{ "name": "Desk", "devices": 5, "parts": 0 }],
   "images": [{ "name": "Sunset", "width": 640, "height": 400, "frames": 1, "bytes": 768000 }],
+  "audio": { "source": "system", "available": true, "active": true, "device": "Speakers (Realtek Audio)", "message": null },
   "settings": { "device_fps": 30 },
   "backends": [
     { "id": "openrgb", "kind": "openrgb", "state": "connected", "message": "", "devices": 3, "address": "127.0.0.1:6742" }
@@ -123,7 +125,7 @@ Positions are clamped to `-1000..1000` and `scale` to `0.25..60`.
 ## Effects
 
 `GET /api/effects` returns `[{ "id", "name", "description", "specs": [...] }]` for every
-built-in effect: `solid`, `color_cycle`, `rainbow_wave`, `plasma`, `breathing`, `gradient`, `image`.
+built-in effect: `solid`, `color_cycle`, `rainbow_wave`, `plasma`, `breathing`, `gradient`, `image`, `spectrum`, `audio_pulse`. Each entry also says `audio` (true for the two that follow sound).
 The `image` effect shows an uploaded picture; see [Pictures](#pictures). Its `image` parameter has the
 type `image` (the name of a picture, `""` for none) and is accepted even if no picture of that name
 exists yet.
@@ -264,6 +266,34 @@ it runs. A run of up to 8 LEDs is bright; a longer run is dimmer, because a ligh
 feed so much current. `400` with a reason if the run is empty or runs past the last LED, `404` if
 there is no connected device with that id. The web UI uses this for its **Find where each part
 starts and ends** and **Rings: top and direction** tools.
+
+### Sound
+
+`spectrum` and `audio_pulse` follow the sound playing on the computer. Every effect in the state and in
+`GET /api/effects` has `audio`, true for those, so a client can show a sound control when one is in use.
+
+```sh
+curl -X PUT localhost:7878/api/audio -H 'content-type: application/json' -d '{"source": "demo"}'
+```
+
+`source` is `system` (what is playing through the default output device: on Windows a loopback
+recording; other systems answer that it is not built in) or `demo` (a made-up piece of music; it works
+everywhere). The choice is saved in the settings file (`audio.source`, default `system`). `400` for any
+other value or an unknown field.
+
+The state's `audio` says what is going on:
+
+| Field | Meaning |
+|---|---|
+| `source` | `system` or `demo` |
+| `available` | whether this build can listen to that source at all (`system` is false off Windows) |
+| `active` | listening right now. It is only ever true while a shown (switched on) layer follows sound |
+| `device` | what it listens to (`Demo sound`, or the name of the output device), once it does |
+| `message` | why it is not working, in words, or `null` |
+
+OpenLumen listens only while some enabled layer's effect has `audio` true: it starts when one appears and
+stops when the last one is switched off, removed or changed to another effect. Sound that stops arriving
+(nothing is playing) counts as silence after about 0.3 seconds, so the bars fall instead of freezing.
 
 ### Pictures
 

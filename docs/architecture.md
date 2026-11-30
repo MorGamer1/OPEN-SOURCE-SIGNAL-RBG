@@ -114,6 +114,22 @@ untouched, so nothing changed for a scene with a single effect. The methods that
 (`effect`, `params`, `set_effect`, `set_param`) act on the bottom layer. The daemon's engine takes
 layer commands over the same channel as everything else and saves the stack to the settings file.
 
+### Sound
+
+`lumen-core/src/audio.rs` turns mono samples into `Levels` (loudness, bass, mid, treble, 16 log-spaced bands
+and a decaying beat pulse): a 2048-point FFT every 512 samples with a Hann window, an automatic gain that
+follows the loudest recent band and never drops below a silence floor, and a beat detector that looks for the
+bass jumping over its recent average. The levels go to a shared `AudioFeed`; the effects in `audio_fx.rs`
+read it once per frame, and treat levels older than 0.3 s as silence. The core captures nothing.
+
+The daemon's `AudioManager` (`lumen-daemon/src/audio.rs`) owns the capture thread. The engine tells it every
+frame whether any enabled layer follows sound (`EffectDef::audio`), and it starts or stops on the change,
+so nothing is captured when no such layer is shown. Sources: a demo generator (any system, and what the tests
+use) and, on Windows only, a WASAPI loopback stream through `cpal` (`audio/windows.rs`, a Windows-only
+dependency, so other systems build without it). The Windows source follows the default output device and
+starts again if the stream breaks. Each capture run has a generation number so a thread that was stopped can
+never report over its successor.
+
 ### Pictures
 
 The picture effect (`lumen-core/src/image_fx.rs`) reads from an `ImageLibrary` held in an `Assets`

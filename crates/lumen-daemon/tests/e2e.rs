@@ -1643,3 +1643,130 @@ async fn layers_survive_a_restart_and_an_old_settings_file_has_one() {
     daemon.shutdown().await;
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+// ---------------------------------------------------------------------------------------------
+// Sound
+// ---------------------------------------------------------------------------------------------
+
+impl Rig {
+    async fn use_demo_sound(&self) {
+        let (s, b) = self.call(Method::PUT, "/api/audio", Some(json!({"source": "demo"}))).await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    }
+
+    async fn show_effect(&self, id: &str, params: Value) {
+        let (s, b) = self.call(Method::PUT, "/api/effect", Some(json!({"id": id, "params": params}))).await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    }
+}
+
+/// The colours of the next few UPDATELEDS for device `dev` (first LED of each), up to `want` of them.
+async fn first_leds(mock: &mut MockServer, dev: u32, want: usize, within: Duration) -> Vec<[u8; 3]> {
+    let deadline = Instant::now() + within;
+    let mut seen = Vec::new();
+    while seen.len() < want {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let Some(p) = mock.try_next_packet(UPDATELEDS, left).await else { break };
+        if p.dev == dev {
+            seen.push(colors_of(&p)[0]);
+        }
+    }
+    seen
+}
+
+#[tokio::test]
+async fn the_sound_effects_move_with_the_demo_sound_and_listening_stops_when_they_are_not_shown() {
+    let mut r = rig(vec![TestController::strip()]).await;
+    let state = r.wait_state("connected", connected(1)).await;
+    assert_eq!(state["audio"]["active"], false, "nothing listens while no effect needs sound");
+    assert_eq!(state["audio"]["source"], "system", "the default is the real sound");
+
+    r.use_demo_sound().await;
+    assert_eq!(r.state()["audio"]["source"], "demo");
+    r.show_effect("audio_pulse", json!({"color": "#ffffff", "source": "volume", "smoothing": 0, "floor": 0})).await;
+    let state = r.wait_state("listening", |s| s["audio"]["active"] == true).await;
+    assert_eq!(state["audio"]["device"], "Demo sound");
+    assert_eq!(state["audio"]["available"], true);
+
+    // The whole canvas pulses with the music: over a second or two the strip's colour takes several values.
+    r.mock.drain_packets();
+    let seen = first_leds(&mut r.mock, 0, 60, Duration::from_secs(3)).await;
+    assert!(seen.len() >= 10, "frames kept coming: {}", seen.len());
+    let distinct: std::collections::BTreeSet<[u8; 3]> = seen.iter().copied().collect();
+    assert!(distinct.len() >= 4, "the light moves with the sound, but saw only {distinct:?}");
+    assert!(seen.iter().any(|c| c[0] > 40), "and gets bright: {seen:?}");
+
+    // Switch to an effect that does not follow sound: listening stops, and the lights go back to ordinary.
+    r.solid("#102030").await;
+    r.wait_state("not listening", |s| s["audio"]["active"] == false).await;
+    expect_frame(&mut r.mock, 0, [0x10, 0x20, 0x30], 3).await;
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_layer_that_follows_sound_makes_it_listen_only_while_it_is_shown() {
+    let r = rig(vec![TestController::strip()]).await;
+    r.wait_state("connected", connected(1)).await;
+    r.use_demo_sound().await;
+    let top = r.add_layer("spectrum").await;
+    r.wait_state("listening for the layer", |s| s["audio"]["active"] == true).await;
+    assert_eq!(r.state()["layers"][1]["effect"]["audio"], true, "the state says which effects follow sound");
+    assert_eq!(r.state()["layers"][0]["effect"]["audio"], false);
+
+    r.patch_layer(top, json!({"enabled": false})).await;
+    r.wait_state("not listening", |s| s["audio"]["active"] == false).await;
+    r.patch_layer(top, json!({"enabled": true})).await;
+    r.wait_state("listening again", |s| s["audio"]["active"] == true).await;
+    let (s, b) = r.call(Method::DELETE, &format!("/api/layers/{top}"), None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    r.wait_state("not listening after the layer is gone", |s| s["audio"]["active"] == false).await;
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_effect_list_says_which_effects_follow_sound() {
+    let r = rig(vec![TestController::strip()]).await;
+    let (s, b) = r.call(Method::GET, "/api/effects", None).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let effects: Vec<Value> = serde_json::from_str(&b).unwrap();
+    let follows: Vec<(&str, bool)> = effects.iter().map(|e| (e["id"].as_str().unwrap(), e["audio"].as_bool().unwrap())).collect();
+    assert!(follows.contains(&("spectrum", true)) && follows.contains(&("audio_pulse", true)), "{follows:?}");
+    assert!(follows.contains(&("solid", false)) && follows.contains(&("image", false)));
+    r.daemon.shutdown().await;
+}
+
+#[cfg(not(windows))]
+#[tokio::test]
+async fn the_real_sound_says_plainly_that_it_is_not_built_into_this_version() {
+    let mut r = rig(vec![TestController::strip()]).await;
+    r.wait_state("connected", connected(1)).await;
+    r.show_effect("audio_pulse", json!({"smoothing": 0, "floor": 20})).await;
+    let state = r.wait_state("a message", |s| s["audio"]["message"].is_string()).await;
+    assert_eq!(state["audio"]["available"], false);
+    assert_eq!(state["audio"]["active"], false);
+    let message = state["audio"]["message"].as_str().unwrap();
+    assert!(message.contains("Windows") && message.contains("Demo sound"), "{message}");
+    // The effect is simply dark, whatever its minimum brightness.
+    expect_frame(&mut r.mock, 0, [0, 0, 0], 3).await;
+
+    // Choosing the demo sound makes the same effect work, and the message goes.
+    r.use_demo_sound().await;
+    let state = r.wait_state("listening to the demo", |s| s["audio"]["active"] == true).await;
+    assert!(state["audio"]["message"].is_null(), "{state}");
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_sound_source_is_checked_and_remembered() {
+    let r = rig(vec![TestController::strip()]).await;
+    let (s, b) = r.call(Method::PUT, "/api/audio", Some(json!({"source": "microphone"}))).await;
+    assert!(s.is_client_error(), "{s} {b}");
+    let (s, _) = r.call(Method::PUT, "/api/audio", Some(json!({}))).await;
+    assert!(s.is_client_error(), "a source is needed");
+    let (s, _) = r.call(Method::PUT, "/api/audio", Some(json!({"source": "demo", "volume": 11}))).await;
+    assert!(s.is_client_error(), "unknown fields are refused");
+    assert_eq!(r.state()["audio"]["source"], "system", "nothing changed");
+    r.use_demo_sound().await;
+    assert_eq!(r.daemon.app.persist.read(|c| c.audio.source), lumen_daemon::audio::AudioSource::Demo, "and the choice is saved");
+    r.daemon.shutdown().await;
+}

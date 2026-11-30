@@ -41,7 +41,7 @@ impl PictureStore {
 
     /// What the effects get to see.
     pub fn assets(&self) -> Assets {
-        Assets { images: self.library.clone() }
+        Assets { images: self.library.clone(), ..Assets::default() }
     }
 
     pub fn library(&self) -> &ImageLibrary {

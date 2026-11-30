@@ -28,8 +28,8 @@ Version 0.1. What is solid, and what is not:
 
 | | |
 |---|---|
-| Built in | Rust daemon, OpenRGB client, 7 effects (one shows your own pictures), web UI, REST + WebSocket API |
-| Tested | 245 Rust tests, 64 web unit tests, browser walk-throughs against the real daemon and a pretend OpenRGB |
+| Built in | Rust daemon, OpenRGB client, 9 effects (one shows your own pictures, two follow sound), layers, web UI, REST + WebSocket API |
+| Tested | 286 Rust tests, 64 web unit tests, browser walk-throughs against the real daemon and a pretend OpenRGB |
 | **Not tested** | A real OpenRGB server and real hardware. The OpenRGB client was written from OpenRGB's published protocol and checked against a mock server written for this project. |
 | **Not tested** | Windows and macOS. Everything was built and run on Linux. The code has no Linux-only parts, but nobody has tried yet. |
 | Not built yet | Running SignalRGB-style HTML "lightscript" effects, talking to USB devices directly, login (see [Roadmap](#roadmap)) |
@@ -186,6 +186,35 @@ one restores it. A preset or settings file from before layers existed has one ef
 layer. In the settings file the layers are `layers`, bottom first, and `effect` keeps naming the
 bottom layer's effect; if `layers` is there it wins.
 
+### Sound-reactive effects
+
+Two effects follow the sound playing on your computer (they are marked ♪ in the effect list):
+
+- **Spectrum**: bars that dance to the music, low sounds on the left and high on the right, with
+  **Sensitivity**, **Smoothing**, a **Start Hue** and **Colour Spread** across the bars, and
+  **Mirror from the middle** (bass in the middle, treble at both edges). The bars rise from the bottom
+  of the plot, so a device near the top only lights when the bars get tall: move it down on the plot, or
+  raise the sensitivity.
+- **Sound Pulse**: one colour that breathes with the music. **React to** picks what drives it: volume,
+  bass, mid, treble or the beat (a flash on each drum hit). **Minimum Brightness** is how bright it
+  stays in quiet music (in complete silence it is dark), and **Cycle the colour** drifts round the
+  colour wheel.
+
+Either can be a layer of its own, so a Spectrum on top of a slow rainbow with *Add* works well.
+
+Under the settings, **Sound** says what OpenLumen is listening to and lets you choose: **Sound playing on
+this computer** (whatever comes out of your speakers or headphones; on Windows this is a "loopback"
+recording of the default output device, so it follows the sound without a microphone and moves along if you
+plug in headphones) or **Demo sound**, a made-up piece of music for trying the effects with nothing
+playing. OpenLumen listens **only while a layer that follows sound is shown**; with none, nothing is
+captured. It does not record or keep any sound: each moment is turned into a few numbers (how loud, bass,
+mid, treble, 16 bands, a beat) and thrown away. The sound analysis is automatic-gain, so a quiet song and a
+loud one move the lights about equally.
+
+Listening to the computer's own sound is built into the **Windows** version only. On other systems the
+panel says so and the Demo sound still works. The Windows part has been compiled but not yet tried on a real
+Windows PC by its author: if it says it cannot listen, the message tells you what Windows answered.
+
 ### Pictures and animated GIFs
 
 Choose the **Picture** effect, then **Upload a picture** in its settings (PNG, JPEG, GIF, WebP,
@@ -251,6 +280,7 @@ defaults and out-of-range numbers are clamped.
     { "kind": "openrgb", "id": "desk-pc", "host": "192.168.1.20" }
   ],
   "effect": { "id": "plasma", "params": { "speed": 4 } },
+  "audio": { "source": "system" },
   "layers": [
     { "name": "Base", "enabled": true, "effect": { "id": "plasma", "params": { "speed": 4 } }, "blend": "normal", "opacity": 1.0, "targets": [] },
     { "name": "Glow", "enabled": true, "effect": { "id": "solid", "params": { "color": "#ff0000" } }, "blend": "add", "opacity": 0.4, "targets": ["openrgb:msi-mystic-light~fan-1"] }

@@ -19,7 +19,14 @@ export function EffectList({ effects, currentId, onSelect }: { effects: EffectIn
             >
               <input type="radio" name="effect" className="sr-only" checked={on} onChange={() => onSelect(e.id)} />
               <Lamp state={on ? 'lit' : 'ring'} size={9} />
-              <span className={on ? 'font-medium' : ''}>{e.name}</span>
+              <span className={on ? 'font-medium' : ''}>
+                {e.name}
+                {e.audio && (
+                  <span role="img" aria-label="follows sound" title="Follows the sound playing on your computer" className="ml-1.5 text-muted">
+                    ♪
+                  </span>
+                )}
+              </span>
             </label>
           );
         })}

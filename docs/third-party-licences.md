@@ -8,28 +8,34 @@ Rust crates come from `Cargo.lock` through `cargo metadata`; the web UI from `we
 
 | Licence | Crates |
 | --- | --- |
-| MIT OR Apache-2.0 | 73 |
-| MIT | 36 |
-| Apache-2.0 OR MIT | 4 |
+| MIT OR Apache-2.0 | 110 |
+| MIT | 43 |
+| Apache-2.0 OR MIT | 7 |
+| Zlib OR Apache-2.0 OR MIT | 7 |
+| Unlicense OR MIT | 3 |
+| MIT/Apache-2.0 | 3 |
+| Apache-2.0 | 3 |
 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 3 |
-| Unlicense OR MIT | 2 |
-| MIT/Apache-2.0 | 2 |
-| Apache-2.0 | 2 |
+| BSD-3-Clause OR MIT OR Apache-2.0 | 2 |
 | BSD-2-Clause OR Apache-2.0 OR MIT | 2 |
+| Unlicense/MIT | 2 |
+| Apache-2.0/MIT | 1 |
+| BSD-2-Clause OR MIT OR Apache-2.0 | 1 |
 | MIT AND BSD-3-Clause | 1 |
 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | 1 |
 | Apache-2.0 OR BSL-1.0 | 1 |
 | (MIT OR Apache-2.0) AND Unicode-3.0 | 1 |
-| Zlib OR Apache-2.0 OR MIT | 1 |
 | GPL-2.0 | 1 |
 
-## Rust crates built into the program (114)
+## Rust crates built into the program (173)
 
 Includes crates that only matter on some systems (for example Windows). Macro crates are listed here too, although they only run at build time.
 
 | Package | Version | Licence |
 | --- | --- | --- |
 | `aho-corasick` | 1.1.5 | Unlicense OR MIT |
+| `alsa` | 0.11.0 | Apache-2.0/MIT |
+| `alsa-sys` | 0.4.0 | MIT |
 | `anstream` | 1.0.0 | MIT OR Apache-2.0 |
 | `anstyle` | 1.0.14 | MIT OR Apache-2.0 |
 | `anstyle-parse` | 1.0.0 | MIT OR Apache-2.0 |
@@ -42,6 +48,8 @@ Includes crates that only matter on some systems (for example Windows). Macro cr
 | `base64` | 0.22.1 | MIT OR Apache-2.0 |
 | `bitflags` | 2.13.2 | MIT OR Apache-2.0 |
 | `block-buffer` | 0.10.4 | MIT OR Apache-2.0 |
+| `block2` | 0.6.2 | MIT |
+| `bumpalo` | 3.20.4 | MIT OR Apache-2.0 |
 | `bytes` | 1.12.2 | MIT |
 | `cfg-if` | 1.0.5 | MIT OR Apache-2.0 |
 | `clap` | 4.6.10 | MIT OR Apache-2.0 |
@@ -49,10 +57,16 @@ Includes crates that only matter on some systems (for example Windows). Macro cr
 | `clap_derive` | 4.6.9 | MIT OR Apache-2.0 |
 | `clap_lex` | 1.1.2 | MIT OR Apache-2.0 |
 | `colorchoice` | 1.0.5 | MIT OR Apache-2.0 |
+| `combine` | 4.6.9 | MIT |
+| `coreaudio-rs` | 0.14.2 | MIT/Apache-2.0 |
+| `cpal` | 0.18.2 | Apache-2.0 |
 | `cpufeatures` | 0.2.17 | MIT OR Apache-2.0 |
 | `crypto-common` | 0.1.7 | MIT OR Apache-2.0 |
+| `dasp_sample` | 0.11.0 | MIT OR Apache-2.0 |
 | `data-encoding` | 2.11.1 | MIT |
 | `digest` | 0.10.7 | MIT OR Apache-2.0 |
+| `dispatch2` | 0.3.1 | Zlib OR Apache-2.0 OR MIT |
+| `equivalent` | 1.0.3 | Apache-2.0 OR MIT |
 | `errno` | 0.3.15 | MIT OR Apache-2.0 |
 | `form_urlencoded` | 1.2.3 | MIT OR Apache-2.0 |
 | `futures-core` | 0.3.34 | MIT OR Apache-2.0 |
@@ -62,6 +76,7 @@ Includes crates that only matter on some systems (for example Windows). Macro cr
 | `futures-util` | 0.3.34 | MIT OR Apache-2.0 |
 | `generic-array` | 0.14.7 | MIT |
 | `getrandom` | 0.3.4 | MIT OR Apache-2.0 |
+| `hashbrown` | 0.17.2 | MIT OR Apache-2.0 |
 | `heck` | 0.5.0 | MIT OR Apache-2.0 |
 | `http` | 1.5.0 | MIT OR Apache-2.0 |
 | `http-body` | 1.1.0 | MIT |
@@ -71,23 +86,47 @@ Includes crates that only matter on some systems (for example Windows). Macro cr
 | `httpdate` | 1.0.3 | MIT OR Apache-2.0 |
 | `hyper` | 1.13.0 | MIT |
 | `hyper-util` | 0.1.21 | MIT |
+| `indexmap` | 2.14.2 | Apache-2.0 OR MIT |
 | `is_terminal_polyfill` | 1.70.2 | MIT OR Apache-2.0 |
 | `itoa` | 1.0.19 | MIT OR Apache-2.0 |
+| `jni` | 0.22.4 | MIT OR Apache-2.0 |
+| `jni-macros` | 0.22.4 | MIT OR Apache-2.0 |
+| `jni-sys` | 0.3.1 | MIT OR Apache-2.0 |
+| `jni-sys` | 0.4.1 | MIT OR Apache-2.0 |
+| `jni-sys-macros` | 0.4.1 | MIT OR Apache-2.0 |
+| `js-sys` | 0.3.107 | MIT OR Apache-2.0 |
 | `lazy_static` | 1.5.1 | MIT OR Apache-2.0 |
 | `libc` | 0.2.191 | MIT OR Apache-2.0 |
 | `log` | 0.4.35 | MIT OR Apache-2.0 |
+| `mach2` | 0.6.0 | BSD-2-Clause OR MIT OR Apache-2.0 |
 | `matchers` | 0.2.0 | MIT |
 | `matchit` | 0.8.4 | MIT AND BSD-3-Clause |
 | `memchr` | 2.8.3 | Unlicense OR MIT |
 | `mime` | 0.3.18 | MIT OR Apache-2.0 |
 | `mime_guess` | 2.0.5 | MIT |
 | `mio` | 1.2.5 | MIT |
+| `ndk` | 0.9.0 | MIT OR Apache-2.0 |
+| `ndk-context` | 0.1.1 | MIT OR Apache-2.0 |
+| `ndk-sys` | 0.6.0+11769913 | MIT OR Apache-2.0 |
 | `nu-ansi-term` | 0.50.3 | MIT |
+| `num-derive` | 0.4.2 | MIT OR Apache-2.0 |
+| `num-traits` | 0.2.19 | MIT OR Apache-2.0 |
+| `num_enum` | 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 |
+| `num_enum_derive` | 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 |
+| `objc2` | 0.6.5 | MIT |
+| `objc2-audio-toolbox` | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
+| `objc2-avf-audio` | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
+| `objc2-core-audio` | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
+| `objc2-core-audio-types` | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
+| `objc2-core-foundation` | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
+| `objc2-encode` | 4.1.0 | MIT |
+| `objc2-foundation` | 0.3.2 | MIT |
 | `once_cell` | 1.21.4 | MIT OR Apache-2.0 |
 | `once_cell_polyfill` | 1.70.2 | MIT OR Apache-2.0 |
 | `percent-encoding` | 2.3.2 | MIT OR Apache-2.0 |
 | `pin-project-lite` | 0.2.18 | Apache-2.0 OR MIT |
 | `ppv-lite86` | 0.2.21 | MIT OR Apache-2.0 |
+| `proc-macro-crate` | 3.5.0 | MIT OR Apache-2.0 |
 | `proc-macro2` | 1.0.107 | MIT OR Apache-2.0 |
 | `quote` | 1.0.47 | MIT OR Apache-2.0 |
 | `r-efi` | 5.3.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later |
@@ -96,6 +135,7 @@ Includes crates that only matter on some systems (for example Windows). Macro cr
 | `rand_core` | 0.9.5 | MIT OR Apache-2.0 |
 | `regex-automata` | 0.4.19 | MIT OR Apache-2.0 |
 | `regex-syntax` | 0.8.12 | MIT OR Apache-2.0 |
+| `rustversion` | 1.0.23 | MIT OR Apache-2.0 |
 | `ryu` | 1.0.23 | Apache-2.0 OR BSL-1.0 |
 | `serde` | 1.0.229 | MIT OR Apache-2.0 |
 | `serde_core` | 1.0.229 | MIT OR Apache-2.0 |
@@ -106,6 +146,8 @@ Includes crates that only matter on some systems (for example Windows). Macro cr
 | `sha1` | 0.10.7 | MIT OR Apache-2.0 |
 | `sharded-slab` | 0.1.7 | MIT |
 | `signal-hook-registry` | 1.4.8 | MIT OR Apache-2.0 |
+| `simd_cesu8` | 1.2.0 | Apache-2.0 OR MIT |
+| `simdutf8` | 0.1.5 | MIT OR Apache-2.0 |
 | `slab` | 0.4.12 | MIT |
 | `smallvec` | 1.16.6 | MIT OR Apache-2.0 |
 | `socket2` | 0.6.5 | MIT OR Apache-2.0 |
@@ -113,13 +155,18 @@ Includes crates that only matter on some systems (for example Windows). Macro cr
 | `syn` | 2.0.119 | MIT OR Apache-2.0 |
 | `syn` | 3.0.10 | MIT OR Apache-2.0 |
 | `sync_wrapper` | 1.0.2 | Apache-2.0 |
+| `thiserror` | 1.0.69 | MIT OR Apache-2.0 |
 | `thiserror` | 2.0.21 | MIT OR Apache-2.0 |
+| `thiserror-impl` | 1.0.69 | MIT OR Apache-2.0 |
 | `thiserror-impl` | 2.0.21 | MIT OR Apache-2.0 |
 | `thread_local` | 1.1.10 | MIT OR Apache-2.0 |
 | `tokio` | 1.54.1 | MIT |
 | `tokio-macros` | 2.7.2 | MIT |
 | `tokio-tungstenite` | 0.29.0 | MIT |
 | `tokio-util` | 0.7.20 | MIT |
+| `toml_datetime` | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 |
+| `toml_edit` | 0.25.21+spec-1.1.0 | MIT OR Apache-2.0 |
+| `toml_parser` | 1.1.7+spec-1.1.0 | MIT OR Apache-2.0 |
 | `tower` | 0.5.3 | MIT |
 | `tower-http` | 0.6.11 | MIT |
 | `tower-layer` | 0.3.3 | MIT |
@@ -137,20 +184,43 @@ Includes crates that only matter on some systems (for example Windows). Macro cr
 | `valuable` | 0.1.1 | MIT |
 | `wasi` | 0.11.1+wasi-snapshot-preview1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | `wasip2` | 1.0.4+wasi-0.2.12 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
+| `wasm-bindgen` | 0.2.130 | MIT OR Apache-2.0 |
+| `wasm-bindgen-macro` | 0.2.130 | MIT OR Apache-2.0 |
+| `wasm-bindgen-macro-support` | 0.2.130 | MIT OR Apache-2.0 |
+| `wasm-bindgen-shared` | 0.2.130 | MIT OR Apache-2.0 |
+| `web-sys` | 0.3.107 | MIT OR Apache-2.0 |
+| `windows` | 0.62.2 | MIT OR Apache-2.0 |
+| `windows-collections` | 0.3.2 | MIT OR Apache-2.0 |
+| `windows-core` | 0.62.2 | MIT OR Apache-2.0 |
+| `windows-future` | 0.3.2 | MIT OR Apache-2.0 |
+| `windows-implement` | 0.60.2 | MIT OR Apache-2.0 |
+| `windows-interface` | 0.59.3 | MIT OR Apache-2.0 |
 | `windows-link` | 0.2.1 | MIT OR Apache-2.0 |
+| `windows-numerics` | 0.3.1 | MIT OR Apache-2.0 |
+| `windows-result` | 0.4.1 | MIT OR Apache-2.0 |
+| `windows-strings` | 0.5.1 | MIT OR Apache-2.0 |
 | `windows-sys` | 0.61.2 | MIT OR Apache-2.0 |
+| `windows-threading` | 0.2.1 | MIT OR Apache-2.0 |
+| `winnow` | 1.0.5 | MIT |
 | `wit-bindgen` | 0.57.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | `zerocopy` | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT |
 | `zerocopy-derive` | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT |
 | `zmij` | 1.0.23 | MIT |
 
-## Rust crates used only while building (1)
+## Rust crates used only while building (8)
 
 | Package | Version | Licence |
 | --- | --- | --- |
+| `autocfg` | 1.5.1 | Apache-2.0 OR MIT |
+| `pkg-config` | 0.3.34 | MIT OR Apache-2.0 |
+| `rustc_version` | 0.4.1 | MIT OR Apache-2.0 |
+| `same-file` | 1.0.6 | Unlicense/MIT |
+| `semver` | 1.0.28 | MIT OR Apache-2.0 |
 | `version_check` | 0.9.5 | MIT/Apache-2.0 |
+| `walkdir` | 2.5.1 | Unlicense/MIT |
+| `winapi-util` | 0.1.11 | Unlicense OR MIT |
 
-## Rust crates used only by the tests (15)
+## Rust crates used only by the tests (11)
 
 These are compiled into test programs on a developer's machine. They are not part of the daemon and are not distributed.
 
@@ -158,16 +228,12 @@ These are compiled into test programs on a developer's machine. They are not par
 | --- | --- | --- |
 | `array2d` | 0.2.1 | MIT |
 | `async-trait` | 0.1.92 | MIT OR Apache-2.0 |
-| `autocfg` | 1.5.1 | Apache-2.0 OR MIT |
 | `bytemuck` | 1.25.2 | Zlib OR Apache-2.0 OR MIT |
 | `enum-primitive-derive` | 0.2.2 | MIT |
 | `flagset` | 0.4.7 | Apache-2.0 |
-| `num-traits` | 0.2.19 | MIT OR Apache-2.0 |
 | `openrgb` | 0.1.2 | GPL-2.0 |
 | `rgb` | 0.8.53 | MIT |
 | `syn` | 1.0.109 | MIT OR Apache-2.0 |
-| `thiserror` | 1.0.69 | MIT OR Apache-2.0 |
-| `thiserror-impl` | 1.0.69 | MIT OR Apache-2.0 |
 | `tokio-tungstenite` | 0.26.2 | MIT |
 | `tungstenite` | 0.26.2 | MIT OR Apache-2.0 |
 | `utf-8` | 0.7.6 | MIT OR Apache-2.0 |

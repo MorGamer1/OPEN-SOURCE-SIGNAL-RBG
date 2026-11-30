@@ -14,6 +14,7 @@
 
 use std::f32::consts::TAU;
 
+use crate::audio_fx;
 use crate::canvas::Canvas;
 use crate::color::Rgb;
 use crate::image_fx;
@@ -57,6 +58,8 @@ pub struct EffectDef {
     pub specs: fn() -> Vec<ParamSpec>,
     /// Makes a fresh effect. `assets` is what the effect may use besides its parameters.
     pub create: fn(&Assets) -> Box<dyn Effect>,
+    /// Whether the effect follows the sound playing on the computer, so something has to listen to it.
+    pub audio: bool,
 }
 
 pub static REGISTRY: &[EffectDef] = &[
@@ -66,6 +69,7 @@ pub static REGISTRY: &[EffectDef] = &[
         description: "One colour on every device.",
         specs: || vec![ParamSpec::color("color", "Color", "#ff5a1f")],
         create: |_| Box::<Solid>::default(),
+        audio: false,
     },
     EffectDef {
         id: "color_cycle",
@@ -78,6 +82,7 @@ pub static REGISTRY: &[EffectDef] = &[
             ]
         },
         create: |_| Box::<ColorCycle>::default(),
+        audio: false,
     },
     EffectDef {
         id: "rainbow_wave",
@@ -92,6 +97,7 @@ pub static REGISTRY: &[EffectDef] = &[
             ]
         },
         create: |_| Box::<RainbowWave>::default(),
+        audio: false,
     },
     EffectDef {
         id: "plasma",
@@ -106,6 +112,7 @@ pub static REGISTRY: &[EffectDef] = &[
             ]
         },
         create: |_| Box::<Plasma>::default(),
+        audio: false,
     },
     EffectDef {
         id: "breathing",
@@ -119,6 +126,7 @@ pub static REGISTRY: &[EffectDef] = &[
             ]
         },
         create: |_| Box::<Breathing>::default(),
+        audio: false,
     },
     EffectDef {
         id: "gradient",
@@ -133,6 +141,7 @@ pub static REGISTRY: &[EffectDef] = &[
             ]
         },
         create: |_| Box::<Gradient>::default(),
+        audio: false,
     },
     EffectDef {
         id: "image",
@@ -140,6 +149,23 @@ pub static REGISTRY: &[EffectDef] = &[
         description: "A picture or animated GIF you upload, fitted to the canvas. It can zoom, move and scroll.",
         specs: image_fx::specs,
         create: |assets| Box::new(image_fx::ImageFx::new(assets.clone())),
+        audio: false,
+    },
+    EffectDef {
+        id: "spectrum",
+        name: "Spectrum",
+        description: "Bars that dance to the sound playing on your PC.",
+        specs: audio_fx::spectrum_specs,
+        create: |assets| Box::new(audio_fx::Spectrum::new(assets.clone())),
+        audio: true,
+    },
+    EffectDef {
+        id: "audio_pulse",
+        name: "Sound Pulse",
+        description: "One colour that breathes with the music: its volume, bass, treble or beat.",
+        specs: audio_fx::pulse_specs,
+        create: |assets| Box::new(audio_fx::Pulse::new(assets.clone())),
+        audio: true,
     },
 ];
 
@@ -319,8 +345,9 @@ mod tests {
     #[test]
     fn every_effect_renders_and_is_not_blank() {
         for def in REGISTRY {
-            // The picture effect has nothing to show until a picture is chosen (see `image_fx`).
-            if def.id == "image" {
+            // The picture effect has nothing to show until a picture is chosen (see `image_fx`), and the
+            // sound effects nothing until there is sound (see `audio_fx`).
+            if def.id == "image" || def.audio {
                 continue;
             }
             let c = canvas_after(def.id, 100);

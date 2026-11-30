@@ -65,6 +65,9 @@ It is the reason the README says "no OpenRGB *code*" and not "no GPL code in the
 - **`sync_wrapper` is Apache-2.0 only** (pulled in by `axum` and `tower`, so it *is* in the daemon). That is fine under
   MIT OR Apache-2.0. It matters only if the project ever moved to GPL-2.0 *only*: the FSF treats Apache-2.0 as
   incompatible with GPL-2.0 (it is compatible with GPL-3.0).
+- **`cpal` is Apache-2.0** (listening to the sound playing on Windows; a Windows-only dependency, so other builds do not
+  contain it). It brings in the Microsoft `windows` crates (MIT OR Apache-2.0). Same note as `sync_wrapper`: fine under
+  MIT OR Apache-2.0, and a reason to keep the project off GPL-2.0-only.
 - **Not checked: whether OpenRGB is "GPL-2.0 only" or "GPL-2.0 or later".** It matters only if we ever wanted to reuse
   its code.
 - **`scripts/licences.py` trusts what each package declares** about its own licence. It does not read licence files or

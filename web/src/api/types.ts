@@ -23,11 +23,28 @@ export interface EffectInfo {
   id: string;
   name: string;
   description: string;
+  /** Whether it follows the sound playing on the computer. */
+  audio?: boolean;
   specs: ParamSpec[];
 }
 
 export interface EffectState extends EffectInfo {
   values: Record<string, ParamValue>;
+}
+
+/** What the sound effects listen to: the sound playing on the computer, or a made-up demo. */
+export type AudioSource = 'system' | 'demo';
+
+export interface AudioStatus {
+  source: AudioSource;
+  /** Whether this build can listen to that source at all. */
+  available: boolean;
+  /** Whether it is listening right now. */
+  active: boolean;
+  /** What it is listening to, once it is. */
+  device: string | null;
+  /** Why it is not working, in words. */
+  message: string | null;
 }
 
 /** An LED's position inside its device, in grid cells. */
@@ -156,6 +173,8 @@ export interface DaemonState {
   presets: PresetInfo[];
   /** Pictures the picture effect can show. */
   images: ImageInfo[];
+  /** Listening to the sound playing on the computer. */
+  audio?: AudioStatus;
   layouts: LayoutInfo[];
 }
 

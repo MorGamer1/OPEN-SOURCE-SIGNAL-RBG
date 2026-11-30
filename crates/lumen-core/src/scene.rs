@@ -486,6 +486,11 @@ impl Scene {
         }
     }
 
+    /// Whether any shown layer follows sound, so something has to be listening to it.
+    pub fn uses_audio(&self) -> bool {
+        self.layers.iter().any(|l| l.enabled && l.def.audio)
+    }
+
     /// The enabled layers laid over each other, whatever devices they are aimed at.
     fn enabled_order(&self) -> Vec<usize> {
         self.layers.iter().enumerate().filter(|(_, l)| l.enabled).map(|(i, _)| i).collect()

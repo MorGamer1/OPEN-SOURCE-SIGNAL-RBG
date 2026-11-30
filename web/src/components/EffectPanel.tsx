@@ -1,13 +1,26 @@
 import { useRef, useState } from 'react';
 import { api } from '../api/client';
-import type { EffectState, ImageInfo, ParamSpec, ParamValue } from '../api/types';
+import type { AudioStatus, EffectState, ImageInfo, ParamSpec, ParamValue } from '../api/types';
 import { describeError, useToast } from '../state/toasts';
 import { useHeldValue } from '../state/useHeldValue';
 import { useThrottled } from '../state/useThrottled';
+import { AudioBlock } from './AudioBlock';
 import { PictureControl } from './PictureControl';
 import { Fader, PanelTitle, Switch } from './ui';
 
-export function EffectPanel({ effect, images, layerId, layerName }: { effect: EffectState; images: ImageInfo[]; layerId?: number; layerName?: string }) {
+export function EffectPanel({
+  effect,
+  images,
+  audio,
+  layerId,
+  layerName,
+}: {
+  effect: EffectState;
+  images: ImageInfo[];
+  audio?: AudioStatus;
+  layerId?: number;
+  layerName?: string;
+}) {
   const toast = useToast();
 
   // Parameters changed within one throttle window travel together, so a quick hop between two
@@ -54,6 +67,7 @@ export function EffectPanel({ effect, images, layerId, layerName }: { effect: Ef
           />
         ))}
       </div>
+      {effect.audio && <AudioBlock audio={audio} />}
     </section>
   );
 }
