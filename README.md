@@ -243,8 +243,8 @@ Write an effect in code, in the page, and watch it run on the lights. A **script
 rings, lines, glows, gradients) on a canvas, work out a colour for every LED from a formula, and read the
 sound playing on your computer. The language is [Rhai](https://rhai.rs), which looks like JavaScript.
 
-In the left column open **Scripts**, press **New script** and start from an example (Sound bars, Beat rings,
-Bouncing ball, Plasma, Radar sweep, Fireflies) or from nothing. Edit, then **Use in the picked layer**. A
+In the left column open **Scripts**, type a name, choose an example (Sound bars, Beat rings, Bouncing ball,
+Plasma, Radar sweep, Fireflies) or an empty script, and press **New script**. Edit, then **Use in the picked layer**. A
 script is one layer's effect, so it stacks with the others like any effect.
 
 ```rhai

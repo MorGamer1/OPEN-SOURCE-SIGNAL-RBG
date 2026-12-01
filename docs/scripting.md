@@ -10,8 +10,8 @@ to know it already. The examples below and the six that ship with the program ar
 
 ## Start here
 
-1. In the left column open **Scripts** and press **New script**. Pick an example (**Sound bars**, **Bouncing
-   ball**, **Plasma** ...) or start empty. Give it a name.
+1. In the left column open **Scripts**. Type a name, choose an example in the menu (**Sound bars**, **Bouncing
+   ball**, **Plasma** ...) or "Start from an empty script", and press **New script**.
 2. The editor opens. It checks the script a moment after you stop typing and says "Works" or shows the mistake
    with its line number. **Save** keeps it.
 3. **Use in the picked layer** shows it on the lights. The script becomes the effect of the layer you picked, so
