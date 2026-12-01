@@ -8,6 +8,8 @@ import { DevicePanel } from './components/DevicePanel';
 import { EffectList } from './components/EffectList';
 import { EffectPanel } from './components/EffectPanel';
 import { LayersPanel } from './components/LayersPanel';
+import { ScriptEditor } from './components/ScriptEditor';
+import { ScriptsPanel } from './components/ScriptsPanel';
 import { Plot } from './components/Plot';
 import type { PlotDevice } from './components/plotRender';
 import { TopBar } from './components/TopBar';
@@ -26,6 +28,7 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [dialog, setDialog] = useState<ConnectionKind | null>(null);
   const [layerId, setLayerId] = useState<number | null>(null);
+  const [editingScript, setEditingScript] = useState<string | null>(null);
   const editing = useLayoutEditing(state?.devices ?? NO_DEVICES);
 
   // Remember which physical device the selection belongs to: when it is split into parts (or put
@@ -57,6 +60,10 @@ export default function App() {
   // The layer the effect list and settings change: the one picked, or the bottom one.
   const layer = pickLayer(layers, layerId);
   const layerEffect = layer?.effect ?? state.effect;
+  // Makes the picked layer run a script.
+  const runScript = (name: string) => {
+    api.setEffect('script', { script: name }, layer?.id).catch((e: unknown) => toast(describeError(e)));
+  };
   const empty = devices.length === 0;
 
   return (
@@ -108,6 +115,9 @@ export default function App() {
             />
           </div>
           <div className="order-5 border-t border-hairline bg-panel md:order-none md:border-t-0 md:bg-transparent">
+            <ScriptsPanel scripts={state.scripts ?? []} onEdit={setEditingScript} onUse={runScript} />
+          </div>
+          <div className="order-5 border-t border-hairline bg-panel md:order-none md:border-t-0 md:bg-transparent">
             <DeviceList backends={state.backends} devices={devices} selectedId={selectedId} onSelect={setSelectedId} onAdd={() => setDialog('openrgb')} />
           </div>
           <div className="order-6 border-t border-hairline bg-panel md:order-none md:border-t md:bg-transparent">
@@ -136,7 +146,7 @@ export default function App() {
 
         <div className="contents md:block md:min-h-0 md:border-t md:border-hairline md:bg-panel wide:col-start-3 wide:row-start-1 wide:overflow-y-auto wide:border-t-0 wide:border-l">
           <div className="order-4 border-t border-hairline bg-panel md:order-none md:border-t-0 md:bg-transparent">
-            <EffectPanel effect={layerEffect} images={state.images ?? []} audio={state.audio} layerId={layer?.id} layerName={layers.length > 1 ? layer?.name : undefined} />
+            <EffectPanel effect={layerEffect} images={state.images ?? []} scripts={state.scripts ?? []} onEditScript={setEditingScript} audio={state.audio} layerId={layer?.id} layerName={layers.length > 1 ? layer?.name : undefined} />
           </div>
           <div className={`order-2 border-t border-hairline bg-panel md:order-none md:border-t-0 md:bg-transparent ${selected ? '' : 'max-md:hidden'}`}>
             <DevicePanel device={selected} placement={selected ? placementOf(selected) : null} editing={editing} splits={state.splits ?? {}} />
@@ -145,6 +155,7 @@ export default function App() {
       </main>
 
       <ConnectionDialog kind={dialog} onClose={() => setDialog(null)} />
+      <ScriptEditor name={editingScript} onClose={() => setEditingScript(null)} onUse={runScript} />
     </div>
   );
 }

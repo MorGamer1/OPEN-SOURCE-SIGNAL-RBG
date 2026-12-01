@@ -140,7 +140,34 @@ The core decodes no image formats and does no file work: a picture arrives as pl
 (the browser decodes and shrinks it), with limits on size, frames and memory. There is no
 process-wide state, so several daemons in one process (tests) never see each other's pictures.
 
-Protocol details are in [openrgb-protocol-notes.md](openrgb-protocol-notes.md).
+### Scripts
+
+A script effect (`lumen-core/src/script_fx.rs`) runs text written by the user with [Rhai](https://rhai.rs).
+Several files, one idea each:
+
+- `script_canvas.rs`: `Color` and `Surface`, a canvas of f32 RGB with smooth-edged shapes, blend modes and
+  fading. No scripting in it.
+- `script.rs`: the `ScriptLibrary` (script name to source, with a version number, and the problems found in
+  each), the shipped examples, the `// @param` parser and the text scan that says whether a script reads sound.
+  The library is held in `Assets`, like pictures, so effects see new text on their next frame.
+- `script_fx.rs`: the engine, the `ScriptFx` effect and the functions a script can call.
+
+The engine is built once (`Engine::new_raw()` plus only the packages for logic, arrays, maps and strings; no
+modules, no clock, `eval` off, `print` dropped) and shared. A script is compiled when its text changes. If the new
+text does not compile, the old compiled version keeps running and the error goes to the library. Each frame calls
+`draw(g, f)` once, or `pixel(x, y, f)` per LED, with an operation limit (500,000), a 100 ms check, and caps on
+string, array and map sizes. A script's own values do not survive frames: `f.remember` and `f.recall` are the
+only memory, and the canvas persists.
+
+Declared settings are the one place an effect's parameters change shape: `Effect::dynamic_specs()` returns the
+settings read from the `@param` lines and a version number, and the scene (`sync_specs`) rebuilds that layer's
+`ParamSet` when the version moves, keeping values that still fit. `Scene::update` returns true when specs or
+problems changed, and the engine then publishes a new state; so the page learns of a new slider or a mistake
+without being asked. `Effect::wants_audio()` is true for a script that reads sound, which is what makes the
+`AudioManager` listen.
+
+The daemon's `ScriptStore` (`lumen-daemon/src/scripts.rs`) owns the files (`scripts/<name>-<hash>.rhai`, the name
+on a `//! name:` first line, written through a temporary file) and the API. The core opens no files.
 
 ## Decisions
 
@@ -152,6 +179,7 @@ Protocol details are in [openrgb-protocol-notes.md](openrgb-protocol-notes.md).
 | Latest frame wins | Lag never builds up; slow hardware just skips frames. | A device cannot be sent every frame of a fast effect. `device_fps` makes that explicit. |
 | Loopback only, no login | The simplest safe model for a personal tool. | See [security.md](security.md): it must not be exposed to a network as it is. |
 | Device ids from names | OpenRGB (protocol 5 and below) gives devices no permanent identity. | Renaming a device in OpenRGB makes OpenLumen see a new device. |
+| Scripts in Rhai, not JavaScript or Lua | Rhai is written in Rust and embeds without a separate runtime. It can be sealed (no files, clock or network unless added) and stopped (operation limit, size caps), which a script written by the user needs. | A small, less common language. It brings a dependency under MPL-2.0 (see [licences.md](licences.md#the-exceptions)). Speed is below a JIT: heavy per-LED formulas cost, and `draw` is the cheap way to make a rich effect. |
 | One shared canvas, fixed 320 x 200 | Same idea as SignalRGB's canvas: every effect and every layout speaks the same coordinates, and layouts do not depend on the effect. | The canvas aspect ratio is not configurable yet. |
 
 ## Adding things
@@ -180,6 +208,7 @@ rejected (`deny_unknown_fields`): it turns typos into clear errors.
 |---|---|
 | `lumen-core` unit tests | effects, parameter validation, sampling geometry, gamma, brightness |
 | `lumen-openrgb` unit tests, `tests/client.rs`, `tests/crosscheck.rs` | framing; parsing for protocol versions 0 to 5; version negotiation; timeouts and hang-ups; concurrent requests; truncated data (every truncation is an error, never a panic). `crosscheck.rs` also checks our packets against an independent client library (protocol 3 only). A scripted mock server lives in `tests/common`. |
+| `lumen-core` script tests | the sandbox (no files or clock, endless loops stopped, `eval` off), every drawing call, colours, settings and their mistakes, sound, the shipped examples, errors with line numbers |
 | `lumen-daemon` unit tests | hub, layout derivation, guard, persistence, preview encoding, engine behaviour |
 | `lumen-daemon/tests/e2e.rs` | the whole daemon against the mock OpenRGB server: frames on the wire, reconnect, hot-plug, two servers, API validation, the guard on the real router, WebSocket state and preview frames |
 | `web` (vitest) | geometry and hit-testing, throttling, preview frame decoder (against a frame captured from the real daemon) |

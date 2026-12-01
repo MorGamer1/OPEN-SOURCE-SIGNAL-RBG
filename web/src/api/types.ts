@@ -17,7 +17,9 @@ export type ParamSpec =
   | (SpecBase & { type: 'textfield'; default: string })
   | (SpecBase & { type: 'list'; values: string[]; default: string })
   /** The name of an uploaded picture; the UI offers the pictures that exist. */
-  | (SpecBase & { type: 'image'; default: string });
+  | (SpecBase & { type: 'image'; default: string })
+  /** The name of a script someone wrote; the UI offers the scripts that exist. */
+  | (SpecBase & { type: 'script'; default: string });
 
 export interface EffectInfo {
   id: string;
@@ -30,6 +32,35 @@ export interface EffectInfo {
 
 export interface EffectState extends EffectInfo {
   values: Record<string, ParamValue>;
+}
+
+/** A script someone wrote, as the list shows it. */
+export interface ScriptInfo {
+  name: string;
+  /** What is wrong with it right now, in words, or null. */
+  problem: string | null;
+  /** How it draws: `draw` paints shapes once a frame, `pixel` gives each LED its colour. Null if it does not compile. */
+  mode: 'draw' | 'pixel' | null;
+  /** Whether it reads the sound. */
+  sound: boolean;
+}
+
+/** What checking a script found. */
+export interface ScriptReport {
+  ok: boolean;
+  error: { message: string; line: number | null; column: number | null } | null;
+  mode: 'draw' | 'pixel' | null;
+  sound: boolean;
+  /** The settings it declares. */
+  params: ParamSpec[];
+  /** Lines of `// @param` that could not be used, in words. */
+  param_problems: string[];
+}
+
+export interface ScriptExample {
+  name: string;
+  description: string;
+  source: string;
 }
 
 /** What the sound effects listen to: the sound playing on the computer, or a made-up demo. */
@@ -175,6 +206,8 @@ export interface DaemonState {
   images: ImageInfo[];
   /** Listening to the sound playing on the computer. */
   audio?: AudioStatus;
+  /** The scripts people wrote, and what is wrong with them. */
+  scripts?: ScriptInfo[];
   layouts: LayoutInfo[];
 }
 

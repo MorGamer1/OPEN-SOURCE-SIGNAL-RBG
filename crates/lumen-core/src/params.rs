@@ -39,6 +39,9 @@ pub enum ParamKind {
     /// The name of a picture the user has uploaded. The UI offers the pictures that exist.
     #[serde(rename = "image")]
     Image,
+    /// The name of a script the user has written. The UI offers the scripts that exist.
+    #[serde(rename = "script")]
+    Script,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -86,6 +89,11 @@ impl ParamSpec {
         Self::new(property, label, ParamKind::List { values }, ParamValue::Text(default.into()))
     }
 
+    /// A script chosen by name. Empty means none yet.
+    pub fn script(property: &str, label: &str) -> Self {
+        Self::new(property, label, ParamKind::Script, ParamValue::Text(String::new()))
+    }
+
     /// A picture chosen by name. Empty means none yet.
     pub fn image(property: &str, label: &str) -> Self {
         Self::new(property, label, ParamKind::Image, ParamValue::Text(String::new()))
@@ -107,7 +115,7 @@ impl ParamSpec {
             (ParamKind::Color, ParamValue::Text(s)) => Rgb::from_hex(s).map(|c| ParamValue::Text(c.to_hex())),
             // Any name is accepted, even one nothing is stored under (yet): the picture may be uploaded
             // later, and removing it must not make the saved setting invalid.
-            (ParamKind::Image, ParamValue::Text(s)) => {
+            (ParamKind::Image | ParamKind::Script, ParamValue::Text(s)) => {
                 Some(ParamValue::Text(s.trim().chars().take(crate::images::MAX_NAME_CHARS).collect()))
             }
             (ParamKind::TextField, ParamValue::Text(s)) => Some(ParamValue::Text(s.chars().take(256).collect())),
@@ -128,6 +136,20 @@ impl ParamSet {
     pub fn new(specs: Vec<ParamSpec>) -> Self {
         let values = specs.iter().map(|s| (s.property.clone(), s.default.clone())).collect();
         Self { specs, values }
+    }
+
+    /// Swaps in a new list of settings (a script that was edited declares different ones). A value
+    /// whose setting is still there, and still fits, is kept; new settings start at their defaults.
+    pub fn replace_specs(&mut self, specs: Vec<ParamSpec>) {
+        let values = specs
+            .iter()
+            .map(|spec| {
+                let kept = self.values.get(&spec.property).and_then(|v| spec.sanitize(v));
+                (spec.property.clone(), kept.unwrap_or_else(|| spec.default.clone()))
+            })
+            .collect();
+        self.specs = specs;
+        self.values = values;
     }
 
     pub fn specs(&self) -> &[ParamSpec] {
@@ -212,6 +234,28 @@ mod tests {
         assert!(p.flag("flip"));
         p.set("color", &ParamValue::Text("#0F0".into())).unwrap();
         assert_eq!(p.color("color"), Rgb::new(0, 255, 0));
+    }
+
+    #[test]
+    fn replacing_the_specs_keeps_what_still_fits() {
+        let mut p = ParamSet::new(vec![
+            ParamSpec::number("speed", "Speed", 0.0, 10.0, 3.0),
+            ParamSpec::number("size", "Size", 0.0, 10.0, 4.0),
+            ParamSpec::boolean("glow", "Glow", false),
+        ]);
+        p.set("speed", &ParamValue::Number(8.0)).unwrap();
+        p.set("glow", &ParamValue::Bool(true)).unwrap();
+        p.replace_specs(vec![
+            ParamSpec::number("speed", "Speed", 0.0, 5.0, 1.0),  // still there, but the range shrank
+            ParamSpec::color("glow", "Glow", "#ff0000"),         // same name, a different kind
+            ParamSpec::number("fresh", "Fresh", 0.0, 1.0, 0.25), // new
+        ]);
+        assert_eq!(p.num("speed"), 5.0, "the old value is clamped to the new range");
+        assert_eq!(p.color("glow"), Rgb::new(255, 0, 0), "a value of the wrong kind falls back to the default");
+        assert_eq!(p.num("fresh"), 0.25);
+        assert!(p.get("size").is_none(), "a setting that is gone is gone");
+        assert_eq!(p.specs().len(), 3);
+        assert!(p.set("size", &ParamValue::Number(1.0)).is_err());
     }
 
     #[test]

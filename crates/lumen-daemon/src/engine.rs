@@ -257,7 +257,7 @@ fn effect_state(layer: &lumen_core::Layer) -> EffectState {
         id: def.id,
         name: def.name,
         description: def.description,
-        audio: def.audio,
+        audio: layer.follows_sound(),
         specs: layer.params().specs().to_vec(),
         values: layer.params().values().clone(),
     }
@@ -663,7 +663,11 @@ impl Engine {
 
         // Listen to the sound playing on the computer only while a shown layer follows it.
         self.audio.set_wanted(self.scene.uses_audio());
-        self.scene.update(t, dt);
+        // A script that was edited can declare other settings, and a script that fails (or is fixed)
+        // changes what the UI shows: tell it.
+        if self.scene.update(t, dt) {
+            self.publish();
+        }
 
         let watching = self.preview_tx.receiver_count() > 0;
         let preview_due = watching && self.last_preview.elapsed() >= PREVIEW_INTERVAL;

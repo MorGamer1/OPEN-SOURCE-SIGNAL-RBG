@@ -1,6 +1,6 @@
 # Licences
 
-State on 2026-11-29. This page is the project's licence policy and the reasons for it. It is
+State on 2026-12-01. This page is the project's licence policy and the reasons for it. It is
 not legal advice. Check the licence texts yourself before you publish or sell anything.
 
 ## The short version
@@ -9,8 +9,9 @@ not legal advice. Check the licence texts yourself before you publish or sell an
 - Hardware is reached through **OpenRGB, run as a separate program** and spoken to over the network. No OpenRGB
   code is copied, ported or linked. That is what lets OpenLumen keep a permissive licence (OpenRGB is GPL-2.0).
 - **Nothing from SignalRGB is used.** Its public documentation only.
-- Everything that ends up in the program, and everything used to build it, has a permissive licence. The only GPL
-  code in the dependency tree is one test-only crate (see [the exception](#the-one-exception)).
+- Everything that ends up in the program, and everything used to build it, has a permissive licence, with **two named
+  exceptions**: one GPL crate used only by the tests, and one small MPL-2.0 crate inside the scripting language
+  (see [the exceptions](#the-exceptions)).
 
 ## Policy
 
@@ -27,7 +28,8 @@ not legal advice. Check the licence texts yourself before you publish or sell an
    For `A OR B` licences it is enough that one option is allowed. The web UI may also bundle fonts under OFL-1.1.
    Anything else (GPL, AGPL, LGPL, MPL, a licence we cannot identify) is refused until it is discussed and written
    down on this page.
-5. **Test-only exceptions** are named in `scripts/licences.py` and listed on this page. They are never shipped.
+5. **Exceptions** are named in `scripts/licences.py` (`TEST_ONLY_EXCEPTIONS`, `SHIPPED_EXCEPTIONS`) and listed on this
+   page with the reason. A test-only exception is never shipped. A shipped exception says what it asks of us.
 6. **Check before you merge.** `python3 scripts/licences.py check` must pass. After adding or updating a dependency,
    run `python3 scripts/licences.py write` and commit `docs/third-party-licences.md`.
 7. **Contributions** are accepted under the same dual licence. Apache-2.0 section 5 already says so for anything
@@ -41,8 +43,9 @@ not legal advice. Check the licence texts yourself before you publish or sell an
 | Part | Licence | Notes |
 | --- | --- | --- |
 | OpenLumen (all four parts of the repo) | MIT OR Apache-2.0 | our own code |
-| Rust crates built into the daemon (114) | all permissive | full list in [third-party-licences.md](third-party-licences.md) |
-| Rust crates used only to build (1) | permissive | |
+| Rust crates built into the daemon (191, many only on some systems such as Windows) | permissive, plus the `smartstring` exception below | full list in [third-party-licences.md](third-party-licences.md) |
+| Scripting language: Rhai | MIT OR Apache-2.0 | the engine behind [Scripts](scripting.md); runs inside the daemon, no separate program |
+| Rust crates used only to build (8) | permissive | |
 | Web UI, built into the page: React, React DOM, Scheduler | MIT | |
 | Barlow Semi Condensed typeface | OFL-1.1 | copyright The Barlow Project Authors. Bundled as font files; ship its licence text with `web/dist` |
 | OpenRGB | GPL-2.0 | **not part of OpenLumen.** The user installs and runs it separately |
@@ -51,14 +54,31 @@ not legal advice. Check the licence texts yourself before you publish or sell an
 If an installer ever *bundles* OpenRGB next to OpenLumen, treat that as its own decision: OpenRGB's GPL terms
 (licence text and a way to get its source) would then apply to that program. They would still not apply to OpenLumen.
 
-## The one exception
+## The exceptions
 
 | Crate | Licence | Where | Why it is acceptable |
 | --- | --- | --- | --- |
 | `openrgb` 0.1.2 | GPL-2.0 | dev-dependency of `lumen-openrgb`, used by `tests/crosscheck.rs` | an independent client library used to check our packets against someone else's (protocol 3 only). It is compiled into test programs only. It is not in the daemon, the zip or any installer |
+| `smartstring` 1.0.1 | MPL-2.0+ | **shipped**: a dependency of `rhai`, the scripting language behind [Scripts](scripting.md) | see below |
 
-It is the reason the README says "no OpenRGB *code*" and not "no GPL code in the repository". Open decision: keep it
-(the cross-check is useful) or replace it with a hand-written reference. Until that is decided it stays.
+**`openrgb`** is the reason the README says "no OpenRGB *code*" and not "no GPL code in the repository". Open decision:
+keep it (the cross-check is useful) or replace it with a hand-written reference. Until that is decided it stays.
+
+**`smartstring`** is the only code in the program that is not under an allowed licence, added on 2026-12-01 together
+with Scripts. It is a small string type that Rhai cannot be built without (Rhai's `compact_str` option does not remove
+it).
+
+- MPL-2.0 is a **file-level** copyleft licence. It asks that the *files of that crate* stay under MPL-2.0 and that
+  their source stays available to whoever receives the program. It does **not** reach OpenLumen's own files, which stay
+  MIT OR Apache-2.0, and it does not stop anyone from using, selling or bundling OpenLumen.
+- We use it **unmodified**, straight from crates.io. Its source is at <https://github.com/bodil/smartstring> and in
+  the `cargo` registry; a zip or installer should say so in its notices (part of the packaging step that is not done
+  yet, see item 8 of the policy).
+- It matters if the project is ever **sold or bundled into a closed product**: the MPL notice and source offer for
+  this one crate would have to travel with it (see [When to revisit](#when-to-revisit)).
+- **Easy to reverse.** The only user is Rhai. The options are: swap the scripting engine for one with a permissive
+  tree (`boa`, `mlua` or a small language of our own), or drop Scripts. Nothing else depends on it. This is the
+  project owner's decision, and it was taken here to get Scripts working first.
 
 ## Things to know
 
@@ -84,8 +104,9 @@ Reopen the licence question only if one of these happens:
   code**. That would require releasing OpenLumen under GPL-2.0, which has costs: anyone distributing it must release
   their source under GPL, contributions become GPL, going back later is hard, and `sync_wrapper` (above) would have to
   be dealt with. Writing a driver from scratch from public documents or your own captures does not trigger this.
-- A dependency we want is not under an allowed licence.
-- OpenLumen is to be sold or bundled into a closed product. That needs the permissive licence and a notices review.
+- A dependency we want is not under an allowed licence. (This already happened once: `smartstring`, above.)
+- OpenLumen is to be sold or bundled into a closed product. That needs the permissive licence and a notices review,
+  including the MPL-2.0 notice for `smartstring` or a different scripting engine.
 
 ## How to check
 

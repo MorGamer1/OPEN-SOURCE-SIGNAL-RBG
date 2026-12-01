@@ -13,6 +13,9 @@ pub mod images;
 pub mod layout;
 pub mod params;
 pub mod scene;
+pub mod script;
+pub mod script_canvas;
+pub mod script_fx;
 
 pub use audio::{AudioFeed, Levels};
 pub use blend::BlendMode;

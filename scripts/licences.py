@@ -26,6 +26,11 @@ ALLOWED = {
 }
 # Npm packages may also carry a font licence, but only for the bundled typeface.
 ALLOWED_NPM = ALLOWED | {"OFL-1.1"}
+# Named exceptions for code that IS shipped: package -> why. Each is written up in docs/licences.md.
+SHIPPED_EXCEPTIONS = {
+    "smartstring": "MPL-2.0+ (file-level copyleft), used unmodified, pulled in by `rhai` (the scripting language); "
+                   "see docs/licences.md for what that asks of us",
+}
 # Named exceptions: package -> why. They apply to test-only crates, never to shipped code.
 TEST_ONLY_EXCEPTIONS = {
     "openrgb": "GPL-2.0 client library, linked into the cross-check tests only; never shipped",
@@ -131,7 +136,7 @@ def check():
     problems = []
     for group in ("shipped", "build"):
         for name, version, lic in crates[group]:
-            if not licence_ok(lic, ALLOWED):
+            if not licence_ok(lic, ALLOWED) and name not in SHIPPED_EXCEPTIONS:
                 problems.append(f"{group} crate {name} {version}: licence {lic or '(none)'} is not allowed")
     for name, version, lic in crates["test"]:
         if not licence_ok(lic, ALLOWED) and name not in TEST_ONLY_EXCEPTIONS:
@@ -146,8 +151,11 @@ def check():
             print("  -", p)
         return 1
     used = [n for n in TEST_ONLY_EXCEPTIONS if any(c[0] == n for c in crates["test"])]
+    shipped_used = [n for n in SHIPPED_EXCEPTIONS if any(c[0] == n for g in ("shipped", "build") for c in crates[g])]
     print(f"OK: {total} Rust crates ({len(crates['shipped'])} shipped, {len(crates['build'])} build-time, "
           f"{len(crates['test'])} test-only) and {len(npm)} shipped npm packages follow the policy.")
+    for name in shipped_used:
+        print(f"    exception in use (shipped): {name} - {SHIPPED_EXCEPTIONS[name]}")
     for name in used:
         print(f"    exception in use: {name} - {TEST_ONLY_EXCEPTIONS[name]}")
     return 0

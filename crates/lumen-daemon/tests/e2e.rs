@@ -1770,3 +1770,288 @@ async fn the_sound_source_is_checked_and_remembered() {
     assert_eq!(r.daemon.app.persist.read(|c| c.audio.source), lumen_daemon::audio::AudioSource::Demo, "and the choice is saved");
     r.daemon.shutdown().await;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Scripts
+// ---------------------------------------------------------------------------------------------
+
+impl Rig {
+    async fn save_script(&self, name: &str, source: &str) -> Value {
+        let path = format!("/api/scripts/{}", name.replace(' ', "%20"));
+        let (s, b) = self.call(Method::PUT, &path, Some(json!({ "source": source }))).await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        serde_json::from_str(&b).unwrap()
+    }
+
+    async fn run_script(&self, name: &str) {
+        self.show_effect("script", json!({ "script": name })).await;
+    }
+}
+
+fn script_problem(state: &Value, name: &str) -> Option<String> {
+    state["scripts"].as_array()?.iter().find(|s| s["name"] == name)?["problem"].as_str().map(str::to_string)
+}
+
+const FILL: &str = "fn draw(g, f) { g.clear(rgb(10, 20, 30)); }";
+
+#[tokio::test]
+async fn a_script_runs_as_an_effect_and_an_edit_changes_the_lights_at_once() {
+    let mut r = rig(vec![TestController::strip()]).await;
+    r.wait_state("connected", connected(1)).await;
+    let report = r.save_script("Fill", FILL).await;
+    assert_eq!((report["ok"].clone(), report["mode"].clone()), (json!(true), json!("draw")));
+    assert_eq!(r.state()["scripts"], json!([{"name": "Fill", "problem": null, "mode": "draw", "sound": false}]));
+
+    r.run_script("Fill").await;
+    assert_eq!(r.state()["effect"]["id"], "script");
+    expect_frame(&mut r.mock, 0, [10, 20, 30], 3).await;
+
+    // Saving a changed script is all it takes: no other request, the lights follow.
+    r.save_script("Fill", "fn draw(g, f) { g.clear(rgb(40, 50, 60)); }").await;
+    expect_frame(&mut r.mock, 0, [40, 50, 60], 3).await;
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_settings_a_script_declares_become_the_layers_settings() {
+    let mut r = rig(vec![TestController::strip()]).await;
+    r.wait_state("connected", connected(1)).await;
+    r.save_script("Dim", "// @param level \"Level\" number 0 10 5\nfn pixel(x, y, f) { rgb(f.param(\"level\") * 10.0, 0, 0) }").await;
+    r.run_script("Dim").await;
+    let state = r.state();
+    let names: Vec<&str> =
+        state["layers"][0]["effect"]["specs"].as_array().unwrap().iter().map(|s| s["property"].as_str().unwrap()).collect();
+    assert_eq!(names, vec!["script", "level"], "the settings are there as soon as the script is chosen");
+    assert_eq!(state["layers"][0]["effect"]["specs"][0]["type"], "script");
+    assert_eq!(state["effect"]["values"]["script"], "Dim");
+    expect_frame(&mut r.mock, 0, [50, 0, 0], 3).await;
+
+    let (s, b) = r.call(Method::PATCH, "/api/effect/params", Some(json!({"level": 8}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    expect_frame(&mut r.mock, 0, [80, 0, 0], 3).await;
+
+    // Edit the script so it declares another setting: the settings in the state change without any request,
+    // and the value that is still declared is kept.
+    r.save_script("Dim", "// @param level \"Level\" number 0 10 5\n// @param tint \"Tint\" color #00ff00\nfn pixel(x, y, f) { rgb(f.param(\"level\") * 10.0, f.param(\"tint\").g, 0) }").await;
+    let state = r
+        .wait_state("the new setting", |s| {
+            s["layers"][0]["effect"]["specs"].as_array().is_some_and(|specs| specs.iter().any(|p| p["property"] == "tint"))
+        })
+        .await;
+    assert_eq!(state["layers"][0]["effect"]["values"]["level"], 8.0, "the old value was kept");
+    assert_eq!(state["layers"][0]["effect"]["values"]["tint"], "#00ff00");
+    expect_frame(&mut r.mock, 0, [80, 255, 0], 3).await;
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_script_that_fails_shows_in_the_state_and_clears_when_fixed() {
+    let mut r = rig(vec![TestController::strip()]).await;
+    r.wait_state("connected", connected(1)).await;
+    r.save_script("Oops", "fn draw(g, f) { g.clear(rgb(255, 0, 0)); nonsense(); }").await;
+    r.run_script("Oops").await;
+    let state = r.wait_state("the problem", |s| script_problem(s, "Oops").is_some()).await;
+    let why = script_problem(&state, "Oops").unwrap();
+    assert!(why.starts_with("line 1") && why.contains("nonsense"), "{why}");
+    r.save_script("Oops", FILL).await;
+    r.wait_state("fixed", |s| script_problem(s, "Oops").is_none()).await;
+    expect_frame(&mut r.mock, 0, [10, 20, 30], 3).await;
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_typo_while_editing_keeps_the_lights_going_and_says_where() {
+    let mut r = rig(vec![TestController::strip()]).await;
+    r.wait_state("connected", connected(1)).await;
+    r.save_script("Live", "fn draw(g, f) { g.clear(rgb(255, 0, 0)); }").await;
+    r.run_script("Live").await;
+    expect_frame(&mut r.mock, 0, [255, 0, 0], 3).await;
+
+    let report = r.save_script("Live", "fn draw(g, f) {\n  g.clear(rgb(0, 255, 0)\n}").await;
+    assert_eq!(report["ok"], false);
+    assert!(report["error"]["line"].as_u64().is_some() && report["error"]["column"].as_u64().is_some(), "{report}");
+    let state = r.wait_state("the typo is reported", |s| script_problem(s, "Live").is_some_and(|p| p.starts_with("line "))).await;
+    assert_eq!(state["scripts"][0]["mode"], Value::Null);
+    r.mock.drain_packets();
+    sleep(Duration::from_millis(250)).await;
+    while let Some(p) = r.mock.try_next_packet(UPDATELEDS, Duration::from_millis(5)).await {
+        assert_eq!(colors_of(&p), vec![[255, 0, 0]; 3], "still the last good version");
+    }
+    r.save_script("Live", "fn draw(g, f) { g.clear(rgb(0, 0, 255)); }").await;
+    expect_frame(&mut r.mock, 0, [0, 0, 255], 3).await;
+    r.wait_state("no problem", |s| script_problem(s, "Live").is_none()).await;
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_script_can_be_checked_without_saving_and_the_examples_all_work() {
+    let r = rig(vec![TestController::strip()]).await;
+    let (s, b) = r.call(Method::POST, "/api/script-check", Some(json!({"source": "fn draw(g, f) {\n  let x = ;\n}"}))).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let report: Value = serde_json::from_str(&b).unwrap();
+    assert_eq!((report["ok"].clone(), report["error"]["line"].clone()), (json!(false), json!(2)));
+    assert!(r.state()["scripts"].as_array().unwrap().is_empty(), "checking keeps nothing");
+    let (s, _) = r.call(Method::POST, "/api/script-check", Some(json!({"source": "x".repeat(70_000)}))).await;
+    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
+
+    let (s, b) = r.call(Method::GET, "/api/script-examples", None).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let examples: Vec<Value> = serde_json::from_str(&b).unwrap();
+    assert!(examples.len() >= 5);
+    for e in &examples {
+        let (s, b) = r.call(Method::POST, "/api/script-check", Some(json!({"source": e["source"]}))).await;
+        assert_eq!(s, StatusCode::OK);
+        let report: Value = serde_json::from_str(&b).unwrap();
+        assert_eq!(report["ok"], true, "{}: {report}", e["name"]);
+        assert!(e["description"].as_str().is_some_and(|d| !d.is_empty()));
+    }
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_script_api_refuses_what_does_not_fit_in_plain_words() {
+    let r = rig(vec![TestController::strip()]).await;
+    let (s, b) = r.call(Method::GET, "/api/scripts/Nothing", None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{b}");
+    assert!(b.contains("no script 'Nothing'"), "{b}");
+    let (s, _) = r.call(Method::DELETE, "/api/scripts/Nothing", None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, b) = r.call(Method::PUT, "/api/scripts/%20%20", Some(json!({"source": FILL}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    assert!(b.contains("1 to 40 characters"), "{b}");
+    let (s, _) = r.call(Method::PUT, "/api/scripts/Big", Some(json!({"source": "x".repeat(70_000)}))).await;
+    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
+    let (s, _) = r.call(Method::PUT, "/api/scripts/Odd", Some(json!({"source": FILL, "run": true}))).await;
+    assert!(s.is_client_error(), "unknown fields are refused");
+    let (s, _) = r.call(Method::PUT, "/api/scripts/Odd", Some(json!({}))).await;
+    assert!(s.is_client_error(), "a source is needed");
+    assert!(r.state()["scripts"].as_array().unwrap().is_empty(), "nothing was kept");
+
+    for i in 0..50 {
+        r.save_script(&format!("s{i}"), FILL).await;
+    }
+    let (s, b) = r.call(Method::PUT, "/api/scripts/one%20too%20many", Some(json!({"source": FILL}))).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert!(b.contains("at most 50"), "{b}");
+    let (s, b) = r.call(Method::GET, "/api/scripts/s7", None).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(serde_json::from_str::<Value>(&b).unwrap()["source"], FILL);
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn only_a_script_that_reads_the_sound_makes_the_program_listen() {
+    let mut r = rig(vec![TestController::strip()]).await;
+    r.wait_state("connected", connected(1)).await;
+    r.use_demo_sound().await;
+    r.save_script("Quiet", FILL).await;
+    r.run_script("Quiet").await;
+    sleep(Duration::from_millis(200)).await;
+    assert_eq!(r.state()["audio"]["active"], false, "a script that ignores the sound does not make anything listen");
+    assert_eq!(r.state()["layers"][0]["effect"]["audio"], false);
+
+    r.save_script("Quiet", "fn pixel(x, y, f) { rgb(f.level * 255.0, 0, 0) }").await;
+    let state = r.wait_state("listening", |s| s["audio"]["active"] == true).await;
+    assert_eq!(state["layers"][0]["effect"]["audio"], true, "and the state says this layer follows sound");
+    assert_eq!(state["scripts"][0]["sound"], true);
+    r.mock.drain_packets();
+    let seen = first_leds(&mut r.mock, 0, 60, Duration::from_secs(3)).await;
+    let distinct: std::collections::BTreeSet<[u8; 3]> = seen.iter().copied().collect();
+    assert!(distinct.len() >= 4, "the lights move with the demo sound: {distinct:?}");
+
+    r.save_script("Quiet", FILL).await;
+    r.wait_state("not listening again", |s| s["audio"]["active"] == false).await;
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_look_with_a_script_layer_brings_the_script_and_its_settings_back() {
+    let mut r = rig(vec![TestController::strip()]).await;
+    r.wait_state("connected", connected(1)).await;
+    r.save_script("Dim", "// @param level \"Level\" number 0 10 5\nfn pixel(x, y, f) { rgb(f.param(\"level\") * 10.0, 0, 0) }").await;
+    r.run_script("Dim").await;
+    let (s, _) = r.call(Method::PATCH, "/api/effect/params", Some(json!({"level": 9}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    expect_frame(&mut r.mock, 0, [90, 0, 0], 3).await;
+    let (s, b) = r.call(Method::PUT, "/api/presets/Script%20look", None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+
+    r.solid("#102030").await;
+    expect_frame(&mut r.mock, 0, [0x10, 0x20, 0x30], 3).await;
+    let (s, b) = r.call(Method::POST, "/api/presets/Script%20look/apply", None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    let state = r.state();
+    assert_eq!((state["effect"]["id"].as_str(), state["effect"]["values"]["script"].as_str()), (Some("script"), Some("Dim")));
+    assert_eq!(state["effect"]["values"]["level"], 9.0, "the setting came back with it");
+    expect_frame(&mut r.mock, 0, [90, 0, 0], 3).await;
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn deleting_a_script_that_is_in_use_darkens_the_layer_and_adding_it_back_restores_it() {
+    let mut r = rig(vec![TestController::strip()]).await;
+    r.wait_state("connected", connected(1)).await;
+    r.save_script("Fill", FILL).await;
+    r.run_script("Fill").await;
+    expect_frame(&mut r.mock, 0, [10, 20, 30], 3).await;
+    let (s, b) = r.call(Method::DELETE, "/api/scripts/Fill", None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    assert!(r.state()["scripts"].as_array().unwrap().is_empty());
+    expect_frame(&mut r.mock, 0, [0, 0, 0], 3).await;
+    assert_eq!(r.state()["effect"]["values"]["script"], "Fill", "the layer still points at it");
+    r.save_script("Fill", FILL).await;
+    expect_frame(&mut r.mock, 0, [10, 20, 30], 3).await;
+    r.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn scripts_and_the_layers_that_use_them_survive_a_restart() {
+    let dir = std::env::temp_dir().join(format!("openlumen-e2e-scripts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = dir.join("config.json");
+    let mut mock = MockServer::start(MockConfig::new(5, vec![TestController::strip()])).await;
+    let port = mock.addr.port();
+    let start = || {
+        let mut cfg = Config::load(&config).unwrap();
+        cfg.listen = "127.0.0.1:0".into();
+        cfg.backends = vec![BackendConfig::Openrgb { id: "rig".into(), host: "127.0.0.1".into(), port }];
+        let persist = Persist::new(Some(config.clone()), cfg);
+        async move { Daemon::start(persist, StartOptions::default()).await.expect("daemon starts") }
+    };
+    let send = |daemon: &Daemon, method: Method, path: &str, body: Value| {
+        let router = api::router(daemon.app.clone(), Guard::new(&daemon.addr, &[]), None);
+        let req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", daemon.addr.to_string())
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        async move { router.oneshot(req).await.unwrap().status() }
+    };
+
+    std::fs::write(&config, "{}").unwrap();
+    let daemon = start().await;
+    let source = "// @param level \"Level\" number 0 10 5\nfn pixel(x, y, f) { rgb(f.param(\"level\") * 10.0, 0, 0) }";
+    assert_eq!(send(&daemon, Method::PUT, "/api/scripts/My%20glow", json!({"source": source})).await, StatusCode::OK);
+    assert_eq!(
+        send(&daemon, Method::PUT, "/api/effect", json!({"id": "script", "params": {"script": "My glow"}})).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(send(&daemon, Method::PATCH, "/api/effect/params", json!({"level": 7})).await, StatusCode::NO_CONTENT);
+    daemon.shutdown().await;
+    assert!(std::fs::read_dir(dir.join("scripts")).unwrap().flatten().any(|f| f.path().extension().is_some_and(|e| e == "rhai")));
+
+    // A new daemon: the script, the layer and the layer's setting are all back, and the lights show it.
+    mock.drain_packets();
+    let daemon = start().await;
+    let state: Value = serde_json::from_str(&api::state_json(&daemon.app)).unwrap();
+    assert_eq!(state["scripts"][0]["name"], "My glow");
+    assert_eq!(state["effect"]["id"], "script");
+    assert_eq!(state["effect"]["values"]["script"], "My glow");
+    assert_eq!(state["effect"]["values"]["level"], 7.0, "the setting declared by the script was restored too");
+    expect_frame(&mut mock, 0, [70, 0, 0], 3).await;
+    daemon.shutdown().await;
+    std::fs::remove_dir_all(&dir).unwrap();
+}

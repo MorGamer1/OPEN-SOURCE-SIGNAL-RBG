@@ -20,6 +20,7 @@ use crate::color::Rgb;
 use crate::image_fx;
 use crate::images::Assets;
 use crate::params::{ParamSet, ParamSpec};
+use crate::script_fx;
 
 #[derive(Clone, Copy, Debug)]
 pub struct FrameCtx {
@@ -40,6 +41,18 @@ pub trait Effect: Send {
     /// Colour of canvas pixel `(x, y)` for the frame prepared by `update`.
     /// Must be cheap and free of side effects.
     fn color_at(&self, x: u32, y: u32) -> Rgb;
+
+    /// For an effect whose settings are not fixed (a script declares its own): the settings it has
+    /// now, and a number that changes whenever they do. `None` for every ordinary effect.
+    fn dynamic_specs(&self) -> Option<(u64, Vec<ParamSpec>)> {
+        None
+    }
+
+    /// Whether it reads the sound right now, beyond what `EffectDef::audio` says. A script does only if
+    /// it uses the sound.
+    fn wants_audio(&self) -> bool {
+        false
+    }
 }
 
 /// Paints the effect's current frame over the whole canvas.
@@ -149,6 +162,14 @@ pub static REGISTRY: &[EffectDef] = &[
         description: "A picture or animated GIF you upload, fitted to the canvas. It can zoom, move and scroll.",
         specs: image_fx::specs,
         create: |assets| Box::new(image_fx::ImageFx::new(assets.clone())),
+        audio: false,
+    },
+    EffectDef {
+        id: "script",
+        name: "Script",
+        description: "Your own effect, written in code: shapes, maths, and the sound if you like.",
+        specs: || vec![ParamSpec::script("script", "Script")],
+        create: |assets| Box::new(script_fx::ScriptFx::new(assets.clone())),
         audio: false,
     },
     EffectDef {
@@ -347,7 +368,7 @@ mod tests {
         for def in REGISTRY {
             // The picture effect has nothing to show until a picture is chosen (see `image_fx`), and the
             // sound effects nothing until there is sound (see `audio_fx`).
-            if def.id == "image" || def.audio {
+            if def.id == "image" || def.id == "script" || def.audio {
                 continue;
             }
             let c = canvas_after(def.id, 100);

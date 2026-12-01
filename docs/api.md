@@ -26,6 +26,9 @@ The web UI uses nothing but this API, so anything the UI can do, a script can do
 | `PUT /api/splits/{id}` | Split a device into parts (fans, strips), or put it back together |
 | `PUT /api/audio` | Choose what the sound effects listen to: `{"source": "system"}` or `{"source": "demo"}` |
 | `PUT /api/images/{name}` | Keep a picture for the `image` effect (raw RGB pixels in the body). `DELETE` removes it |
+| `GET /api/scripts/{name}` | A script's source. `PUT` (body `{"source": "..."}`) saves it and says what is wrong with it; `DELETE` removes it |
+| `POST /api/script-check` | Check a script's source without saving or running it |
+| `GET /api/script-examples` | The scripts that come with the program |
 | `POST /api/locate/{id}` | Light a run of a device's LEDs and turn the rest of it off, to see where they are |
 | `DELETE /api/locate/{id}` | Hand the device back to the effect |
 | `PUT /api/presets/{name}` | Save the current look under a name |
@@ -86,6 +89,7 @@ percent-encode it (`%3A`).
   "presets": [{ "name": "Night mode", "effect": "plasma", "brightness": 0.4, "gamma": 1.5 }],
   "layouts": [{ "name": "Desk", "devices": 5, "parts": 0 }],
   "images": [{ "name": "Sunset", "width": 640, "height": 400, "frames": 1, "bytes": 768000 }],
+  "scripts": [{ "name": "Sound bars", "problem": null, "mode": "draw", "sound": true }],
   "audio": { "source": "system", "available": true, "active": true, "device": "Speakers (Realtek Audio)", "message": null },
   "settings": { "device_fps": 30 },
   "backends": [
@@ -110,6 +114,7 @@ percent-encode it (`%3A`).
 | `devices[].controller` | The whole device this one belongs to (its `id`, `name` and total `leds`). For an unsplit device it is the device itself; for a part it is the device that was split. `zones` lists its zones that have LEDs (a lighting header, a keyboard matrix, ...) with their `first` LED (from 0) and `count`. `null` for virtual devices, which cannot be split. |
 | `presets` | Saved looks: `name`, the `effect` id it uses, and its master `brightness` and `gamma`. |
 | `layouts` | Saved arrangements: `name`, how many `devices` it positions and how many `parts` it splits devices into. |
+| `scripts` | The scripts that were written: `name`, what is wrong with it right now (`problem`, or `null`), how it draws (`mode`: `draw` or `pixel`, `null` if it does not compile) and whether it reads the sound. See [Scripts](#scripts) |
 | `splits` | Devices that are split into parts, keyed by the id of the device that is split. Each value is the list of parts as it was sent. |
 | `settings.device_fps` | Most updates per second any one device receives, 1 to 120. |
 
@@ -125,10 +130,17 @@ Positions are clamped to `-1000..1000` and `scale` to `0.25..60`.
 ## Effects
 
 `GET /api/effects` returns `[{ "id", "name", "description", "specs": [...] }]` for every
-built-in effect: `solid`, `color_cycle`, `rainbow_wave`, `plasma`, `breathing`, `gradient`, `image`, `spectrum`, `audio_pulse`. Each entry also says `audio` (true for the two that follow sound).
+built-in effect: `solid`, `color_cycle`, `rainbow_wave`, `plasma`, `breathing`, `gradient`, `image`, `spectrum`, `audio_pulse`, `script`. Each entry also says `audio` (true for the two that follow sound; a `script` layer follows sound when its script reads it).
 The `image` effect shows an uploaded picture; see [Pictures](#pictures). Its `image` parameter has the
 type `image` (the name of a picture, `""` for none) and is accepted even if no picture of that name
 exists yet.
+The `script` effect runs a script written by the user; see [Scripts](#scripts). Its first parameter, `script`, has the
+type `script` (the name of a script, `""` for none) and, like `image`, is accepted before the script exists. **The
+rest of its parameters are the settings that script declares**, so a layer's `specs` change when its script does
+(and are just `script` while none is chosen). So `PUT /api/effect` accepts only `script` among them (a declared
+setting in the same request is a `400`, `unknown parameter`, because the script is not chosen yet): choose the
+script first, then set its settings with `PATCH /api/effect/params`. A saved preset or layer stack does it in the
+right order for you: it applies `script` first, then the rest.
 
 ```sh
 curl -X PUT localhost:7878/api/effect -H 'content-type: application/json' \
@@ -319,6 +331,58 @@ if the pixels do not match `width` x `height` x frames, the name or `delays` is 
 is over 2048 pixels or there are over 300 frames; `413` if one picture would need over 24 MB of
 memory (also for a body past that size); `409` if 24 pictures are kept already or all of them
 together would pass 160 MB. `DELETE` answers `404` for a name that does not exist.
+
+### Scripts
+
+A script is a short program, in a small language, that works out what the lights show: see
+[scripting.md](scripting.md) for the language. Scripts are kept as text files in a `scripts` folder next to the
+settings file (with `--no-save` in memory only) and loaded again at start.
+
+```sh
+# save a script, use it as the effect of the bottom layer, then change the setting it declared
+curl -X PUT 'localhost:7878/api/scripts/Slow%20glow' -H 'content-type: application/json' \
+     -d '{"source": "// @param hue \"Colour\" hue 200\nfn draw(g, f) { g.clear(hsv(f.param(\"hue\"), 1.0, 0.5 + 0.5 * sin(f.time))); }"}'
+curl -X PUT localhost:7878/api/effect -H 'content-type: application/json' \
+     -d '{"id": "script", "params": {"script": "Slow glow"}}'
+curl -X PATCH localhost:7878/api/effect/params -H 'content-type: application/json' -d '{"hue": 30}'
+curl localhost:7878/api/scripts/Slow%20glow          # {"name": "...", "source": "..."}
+curl -X DELETE localhost:7878/api/scripts/Slow%20glow
+```
+
+`PUT /api/scripts/{name}` answers with a report, and **a script that does not work is still saved** (so it can be
+finished a little at a time):
+
+```json
+{ "ok": false, "error": { "message": "Unexpected ';'", "line": 2, "column": 11 },
+  "mode": null, "sound": false, "params": [], "param_problems": [] }
+```
+
+The report finds what can be found by reading the script: a missing bracket, a misspelt keyword, a missing `draw`
+or `pixel`, a bad `@param` line. A mistake that only shows when the script runs, such as calling a function that
+does not exist or dividing text by a number, passes the report and appears afterwards in the state's
+`scripts[].problem` (for example `line 2, column 3: Function not found: foo (i64)`) once a layer runs it.
+
+| Field | Meaning |
+|---|---|
+| `ok` | whether the script compiles and has a `draw(g, f)` or `pixel(x, y, f)` |
+| `error` | when not `ok`: `message`, and `line` and `column` when they are known |
+| `mode` | `draw` or `pixel` (`pixel` wins if there are both) |
+| `sound` | whether it reads the sound, so something has to listen |
+| `params` | the settings it declares with `// @param`, in the same shape as an effect's `specs` |
+| `param_problems` | `@param` lines that could not be used, each as a sentence with its line number |
+
+A script that is running is replaced as soon as it is saved. If the new text does not compile, **the last
+version that worked keeps running** and the problem appears in the state's `scripts[].problem`, so edits never
+turn the lights off. A script that fails while it runs (an error, or running too long) shows up the same way.
+
+`POST /api/script-check` with `{"source": "..."}` gives the same report without saving or running anything:
+it is for showing mistakes while someone types. `GET /api/script-examples` lists `{name, description, source}`
+for the scripts that come with the program.
+
+Names are 1 to 40 characters, trimmed (`400` otherwise). A script is at most 64 KB (`413`) and 50 are kept
+(`409`; replacing an existing one is always allowed). `DELETE` and `GET` answer `404` for a name that does not
+exist. Deleting a script that a layer uses leaves that layer dark, and it recovers if a script of that name is
+saved again. Any unknown JSON field is a `400`.
 
 ### Presets and layouts
 

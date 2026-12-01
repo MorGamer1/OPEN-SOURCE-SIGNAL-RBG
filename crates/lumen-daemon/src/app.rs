@@ -19,6 +19,7 @@ use crate::guard::Guard;
 use crate::hub::Hub;
 use crate::persist::Persist;
 use crate::pictures::PictureStore;
+use crate::scripts::ScriptStore;
 
 /// Shared state of the HTTP layer.
 pub struct App {
@@ -29,6 +30,8 @@ pub struct App {
     pub pictures: Arc<PictureStore>,
     /// Listens to the sound playing on the computer, for the effects that follow it.
     pub audio: Arc<AudioManager>,
+    /// The scripts people wrote, for the script effect.
+    pub scripts: Arc<ScriptStore>,
     /// Pinged whenever anything the UI shows may have changed.
     pub changes: broadcast::Sender<()>,
     /// Binary preview frames (only produced while somebody is subscribed).
@@ -77,8 +80,13 @@ impl Daemon {
         if loaded > 0 {
             tracing::info!("loaded {loaded} picture(s)");
         }
+        let scripts = Arc::new(ScriptStore::new(persist.data_dir().map(|dir| dir.join("scripts"))));
+        let loaded = scripts.load_all();
+        if loaded > 0 {
+            tracing::info!("loaded {loaded} script(s)");
+        }
         let audio = AudioManager::new(cfg.audio.source, changes.clone());
-        let assets = lumen_core::Assets { audio: audio.feed(), ..pictures.assets() };
+        let assets = lumen_core::Assets { audio: audio.feed(), scripts: scripts.library(), ..pictures.assets() };
         let engine = engine::start(hub.clone(), persist.clone(), changes.clone(), preview.clone(), assets, audio.clone())
             .context("starting the render thread")?;
         let manager = Arc::new(Manager::new(hub, changes.clone(), cfg.device_fps, cfg.splits.clone()));
@@ -96,7 +104,7 @@ impl Daemon {
         }
 
         let (shutdown, _) = watch::channel(false);
-        let app = Arc::new(App { engine, manager, persist: persist.clone(), pictures, audio, changes, preview, shutdown });
+        let app = Arc::new(App { engine, manager, persist: persist.clone(), pictures, audio, scripts, changes, preview, shutdown });
         let router = api::router(app.clone(), Guard::new(&addr, &cfg.allowed_origins), opts.web_dir);
 
         let (stop_server, stopped) = oneshot::channel::<()>();

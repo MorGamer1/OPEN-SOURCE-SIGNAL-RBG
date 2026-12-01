@@ -28,11 +28,11 @@ Version 0.1. What is solid, and what is not:
 
 | | |
 |---|---|
-| Built in | Rust daemon, OpenRGB client, 9 effects (one shows your own pictures, two follow sound), layers, web UI, REST + WebSocket API |
-| Tested | 286 Rust tests, 64 web unit tests, browser walk-throughs against the real daemon and a pretend OpenRGB |
+| Built in | Rust daemon, OpenRGB client, 10 effects (one shows your own pictures, two follow sound, one runs your own scripts), layers, a script editor, web UI, REST + WebSocket API |
+| Tested | 364 Rust tests, 74 web unit tests, browser walk-throughs against the real daemon and a pretend OpenRGB |
 | **Not tested** | A real OpenRGB server and real hardware. The OpenRGB client was written from OpenRGB's published protocol and checked against a mock server written for this project. |
 | **Not tested** | Windows and macOS. Everything was built and run on Linux. The code has no Linux-only parts, but nobody has tried yet. |
-| Not built yet | Running SignalRGB-style HTML "lightscript" effects, talking to USB devices directly, login (see [Roadmap](#roadmap)) |
+| Not built yet | Running SignalRGB-style HTML "lightscript" effects (your own scripts use Rhai instead), talking to USB devices directly, login (see [Roadmap](#roadmap)) |
 
 So: expect it to work with the built-in virtual devices today, and treat the first
 run against your real hardware as the real test. Please read
@@ -237,6 +237,40 @@ without animated-GIF support (the page tells you) uses only the first frame. Upl
 a name that exists gives it a new name instead of replacing the old one; **Delete** asks twice.
 Limits: 24 pictures, 24 MB each, 160 MB together.
 
+### Scripts: your own effects
+
+Write an effect in code, in the page, and watch it run on the lights. A **script** can draw shapes (circles,
+rings, lines, glows, gradients) on a canvas, work out a colour for every LED from a formula, and read the
+sound playing on your computer. The language is [Rhai](https://rhai.rs), which looks like JavaScript.
+
+In the left column open **Scripts**, press **New script** and start from an example (Sound bars, Beat rings,
+Bouncing ball, Plasma, Radar sweep, Fireflies) or from nothing. Edit, then **Use in the picked layer**. A
+script is one layer's effect, so it stacks with the others like any effect.
+
+```rhai
+// @param hue "Colour" hue 200
+// @param size "Size" number 10 120 60
+
+fn draw(g, f) {
+    g.fade(0.9);                                  // keep 90 % of the last frame: trails
+    let x = 160 + 120 * sin(f.time);
+    g.glow(x, 100, f.param("size") + f.bass * 80, hsv(f.param("hue"), 1.0, 1.0));
+}
+```
+
+- `draw(g, f)` paints on a 320 by 200 canvas that keeps what you painted; `pixel(x, y, f)` returns the colour
+  of one LED at its position. `f` holds the time, the sound (`level`, `bass`, `mid`, `treble`, `beat`, 16
+  `bands`) and your settings.
+- A `// @param` comment line becomes a slider, hue picker, switch, colour or list in the page.
+- Edit while it runs: each save changes the lights. A mistake never turns them off: **the last version that
+  worked keeps running** and the editor shows the line that is wrong.
+- Scripts are sealed in: no files, network, clock or modules, and an endless loop is stopped. They are plain
+  text files in `scripts/` next to the settings file. Limits: 64 KB each, 50 scripts, 16 settings each.
+- Sound is listened to only while a shown script reads it, like the Spectrum effect.
+
+The whole language of effects, with a cookbook, is in [docs/scripting.md](docs/scripting.md). It is new:
+it has been tested against a pretend OpenRGB and a demo sound, not yet on a real PC.
+
 ## Using it
 
 | Where | What you do |
@@ -380,6 +414,7 @@ point it somewhere else.
 More:
 
 - [docs/architecture.md](docs/architecture.md): how a frame travels, threads, decisions, how to add an effect or a backend
+- [docs/scripting.md](docs/scripting.md): write your own effects in code: the language, the canvas, sound, settings, a cookbook
 - [docs/api.md](docs/api.md): every REST endpoint, the WebSocket messages and the binary preview format
 - [docs/openrgb-protocol-notes.md](docs/openrgb-protocol-notes.md): the parts of the OpenRGB protocol we use
 - [docs/signalrgb-notes.md](docs/signalrgb-notes.md): what SignalRGB documents publicly, and the plan for lightscript effects
@@ -413,8 +448,9 @@ These numbers say nothing about USB latency, which was not measured.
    motherboard.
 2. **Lightscript host**: run SignalRGB-style HTML canvas effects (`<meta>` controls
    already share a schema with the built-in effects). See
-   [docs/signalrgb-notes.md](docs/signalrgb-notes.md).
-3. **More built-in effects** (audio reactive, screen ambience).
+   [docs/signalrgb-notes.md](docs/signalrgb-notes.md). Your own effects in code already work as
+   [Scripts](#scripts-your-own-effects), in a small language of their own rather than HTML.
+3. **More built-in effects** (screen ambience; audio-reactive and code-written effects are built).
 4. **Native HID drivers**: not planned for now. OpenRGB stays the hardware layer. Reconsidered
    only if a device you own is not supported by OpenRGB (see [docs/licences.md](docs/licences.md)
    for the licence side).
@@ -430,14 +466,16 @@ contains none of their code, effects, assets or protocols. It was built from
 SignalRGB's *public documentation* only (the effect file format and the device
 plugin API at docs.signalrgb.com), for the sake of interoperability: the goal is that
 one day effects written for that format can run here. No SignalRGB program was
-decompiled, disassembled or inspected to build it, and the six built-in effects are
+decompiled, disassembled or inspected to build it, and the built-in effects are
 original.
 
 OpenRGB is licensed GPL-2.0. OpenLumen does not include or link any OpenRGB code; it
 only speaks to a running OpenRGB over the network, using the protocol OpenRGB
 publishes. That is why OpenLumen can use a different licence. The only GPL-licensed
 crate in the dependency tree is an independent OpenRGB client library used by the
-cross-check tests; it is never part of the program. The full policy is in
+cross-check tests; it is never part of the program. One small crate inside the
+scripting language (`smartstring`, via Rhai) is under the file-level MPL-2.0 licence and
+is shipped unmodified; it is a named exception. The full policy is in
 [docs/licences.md](docs/licences.md).
 
 ## Licence

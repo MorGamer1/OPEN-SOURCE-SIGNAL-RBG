@@ -21,3 +21,4 @@ pub mod persist;
 pub mod pictures;
 pub mod preview;
 pub mod probe;
+pub mod scripts;

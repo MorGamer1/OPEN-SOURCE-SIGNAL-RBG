@@ -100,6 +100,12 @@ impl PictureStore {
 /// A name that is safe on every file system, and different for different picture names:
 /// a readable start, then a hash of the exact name.
 pub fn file_name(name: &str) -> String {
+    format!("{}.{EXTENSION}", file_stem(name, "picture"))
+}
+
+/// The part of a file name that depends on `name`: a readable start (or `fallback` if the name has
+/// nothing readable in it), then a hash of the exact name, so different names never share a file.
+pub fn file_stem(name: &str, fallback: &str) -> String {
     let mut slug = String::new();
     for c in name.chars() {
         let c = if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' };
@@ -111,10 +117,10 @@ pub fn file_name(name: &str) -> String {
         }
     }
     let slug = slug.trim_matches('-');
-    let slug = if slug.is_empty() { "picture" } else { slug };
+    let slug = if slug.is_empty() { fallback } else { slug };
     // FNV-1a over the exact name.
     let hash = name.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
-    format!("{slug}-{hash:016x}.{EXTENSION}")
+    format!("{slug}-{hash:016x}")
 }
 
 fn encode(name: &str, image: &Image, rgb: &[u8]) -> Vec<u8> {
@@ -184,7 +190,7 @@ fn read_file(path: &Path) -> Result<(String, Image), String> {
     decode(&std::fs::read(path).map_err(|e| e.to_string())?)
 }
 
-fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }

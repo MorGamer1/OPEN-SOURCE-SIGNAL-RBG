@@ -1,22 +1,27 @@
 import { useRef, useState } from 'react';
 import { api } from '../api/client';
-import type { AudioStatus, EffectState, ImageInfo, ParamSpec, ParamValue } from '../api/types';
+import type { AudioStatus, EffectState, ImageInfo, ParamSpec, ParamValue, ScriptInfo } from '../api/types';
 import { describeError, useToast } from '../state/toasts';
 import { useHeldValue } from '../state/useHeldValue';
 import { useThrottled } from '../state/useThrottled';
 import { AudioBlock } from './AudioBlock';
 import { PictureControl } from './PictureControl';
+import { ScriptControl } from './ScriptControl';
 import { Fader, PanelTitle, Switch } from './ui';
 
 export function EffectPanel({
   effect,
   images,
+  scripts,
+  onEditScript,
   audio,
   layerId,
   layerName,
 }: {
   effect: EffectState;
   images: ImageInfo[];
+  scripts: ScriptInfo[];
+  onEditScript: (name: string) => void;
   audio?: AudioStatus;
   layerId?: number;
   layerName?: string;
@@ -63,6 +68,8 @@ export function EffectPanel({
             spec={spec}
             value={effect.values[spec.property]}
             images={images}
+            scripts={scripts}
+            onEditScript={onEditScript}
             onChange={(v) => change(spec.property, v)}
           />
         ))}
@@ -76,11 +83,15 @@ function ParamControl({
   spec,
   value,
   images,
+  scripts,
+  onEditScript,
   onChange,
 }: {
   spec: ParamSpec;
   value: ParamValue | undefined;
   images: ImageInfo[];
+  scripts: ScriptInfo[];
+  onEditScript: (name: string) => void;
   onChange: (value: ParamValue) => void;
 }) {
   switch (spec.type) {
@@ -95,6 +106,8 @@ function ParamControl({
       return <ListControl spec={spec} value={typeof value === 'string' ? value : spec.default} onChange={onChange} />;
     case 'image':
       return <PictureControl spec={spec} value={typeof value === 'string' ? value : spec.default} images={images} onChange={onChange} />;
+    case 'script':
+      return <ScriptControl spec={spec} value={typeof value === 'string' ? value : spec.default} scripts={scripts} onChange={onChange} onEdit={onEditScript} />;
     case 'textfield':
       return <TextControl spec={spec} value={typeof value === 'string' ? value : spec.default} onChange={onChange} />;
   }

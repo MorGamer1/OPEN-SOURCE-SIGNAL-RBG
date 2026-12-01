@@ -7,6 +7,9 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+# The scripting language for user-written effects. Pure Rust. `sync` so engines can move between threads;
+# `no_module` (no `import`) and `no_time` (no clock) keep scripts sealed in.
+rhai = { version = "1.27", features = ["sync", "no_module", "no_time"] }
 serde = { workspace = true }
 thiserror = { workspace = true }
 

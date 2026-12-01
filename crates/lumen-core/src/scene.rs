@@ -75,6 +75,8 @@ pub struct Layer {
     def: &'static EffectDef,
     effect: Box<dyn Effect>,
     params: ParamSet,
+    /// Which version of an effect's own settings (a script's) `params` was last made from.
+    specs_seen: u64,
 }
 
 impl Layer {
@@ -88,6 +90,11 @@ impl Layer {
 
     pub fn params(&self) -> &ParamSet {
         &self.params
+    }
+
+    /// Whether the layer follows the sound: its effect is one that does, or it is a script that reads it.
+    pub fn follows_sound(&self) -> bool {
+        self.def.audio || self.effect.wants_audio()
     }
 
     /// Whether this layer reaches the device with this id.
@@ -132,6 +139,8 @@ pub struct Scene {
     scratch: Vec<Rgb>,
     /// Which layers reach the device being sampled (indexes into `layers`).
     active: Vec<usize>,
+    /// The version of what is wrong with the scripts, as of the last frame.
+    problems_seen: u64,
     t: f32,
 }
 
@@ -208,6 +217,7 @@ impl Scene {
             devices: Vec::new(),
             scratch: Vec::new(),
             active: Vec::new(),
+            problems_seen: 0,
             t: 0.0,
         };
         let id = scene.fresh_layer(DEFAULT_EFFECT, "Base").expect("the default effect is registered");
@@ -249,6 +259,7 @@ impl Scene {
             def,
             effect: (def.create)(&self.assets),
             params: ParamSet::new((def.specs)()),
+            specs_seen: u64::MAX,
         };
         Self::prime(&mut layer, self.t, self.width, self.height);
         Ok(layer)
@@ -267,6 +278,20 @@ impl Scene {
     fn prime(layer: &mut Layer, t: f32, width: usize, height: usize) {
         let ctx = FrameCtx { t, dt: 0.0, width: width as f32, height: height as f32 };
         layer.effect.update(&ctx, &layer.params);
+        Self::sync_specs(layer);
+    }
+
+    /// An effect that declares its own settings (a script) says so when they change: adopt them.
+    /// Returns true if they changed.
+    fn sync_specs(layer: &mut Layer) -> bool {
+        match layer.effect.dynamic_specs() {
+            Some((version, specs)) if version != layer.specs_seen => {
+                layer.specs_seen = version;
+                layer.params.replace_specs(specs);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Adds a layer on top of the others and returns its id. It starts as the effect's defaults,
@@ -332,13 +357,22 @@ impl Scene {
         layer.def = def;
         layer.effect = (def.create)(&self.assets);
         layer.params = ParamSet::new((def.specs)());
+        layer.specs_seen = u64::MAX;
         Self::prime(layer, t, w, h);
         Ok(())
     }
 
     pub fn set_layer_param(&mut self, id: u32, key: &str, value: &ParamValue) -> Result<(), SceneError> {
         let at = self.layer_index(id)?;
-        Ok(self.layers[at].params.set(key, value)?)
+        let (t, w, h) = (self.t, self.width, self.height);
+        let layer = &mut self.layers[at];
+        layer.params.set(key, value)?;
+        // Choosing another script changes which other settings exist: work them out now, so the
+        // settings shown are the right ones straight away rather than after the next frame.
+        if key == "script" {
+            Self::prime(layer, t, w, h);
+        }
+        Ok(())
     }
 
     /// Replaces the whole stack. All or nothing: if any layer cannot be built (an unknown effect, a bad
@@ -362,12 +396,17 @@ impl Scene {
                 layer.blend = spec.blend;
                 layer.opacity = opacity;
                 layer.targets = targets;
-                for (key, value) in &spec.params {
-                    if let Err(e) = layer.params.set(key, value) {
-                        warnings.push(format!("layer '{name}': {e}"));
+                // The script a layer runs decides which other settings exist, so it is set first.
+                let (t, w, h) = (self.t, self.width, self.height);
+                let (script, rest): (Vec<_>, Vec<_>) = spec.params.iter().partition(|(key, _)| key == "script");
+                for phase in [script, rest] {
+                    for (key, value) in phase {
+                        if let Err(e) = layer.params.set(key, value) {
+                            warnings.push(format!("layer '{name}': {e}"));
+                        }
                     }
+                    Self::prime(&mut layer, t, w, h);
                 }
-                Self::prime(&mut layer, self.t, self.width, self.height);
                 Ok(layer)
             })();
             match result {
@@ -457,14 +496,24 @@ impl Scene {
     }
 
     /// Advances every enabled layer by one frame. `t` is seconds since start, `dt` seconds since
-    /// the previous frame (clamped, so a stall does not fast-forward the animation).
-    pub fn update(&mut self, t: f32, dt: f32) {
+    /// the previous frame (clamped, so a stall does not fast-forward the animation). Returns true if
+    /// something the UI shows changed on its own: a script declared different settings, or what is
+    /// wrong with a script changed.
+    pub fn update(&mut self, t: f32, dt: f32) -> bool {
         self.t = if t.is_finite() { t } else { self.t };
         let dt = if dt.is_finite() { dt.clamp(0.0, MAX_DT) } else { 0.0 };
         let ctx = FrameCtx { t: self.t, dt, width: self.width as f32, height: self.height as f32 };
+        let mut changed = false;
         for layer in self.layers.iter_mut().filter(|l| l.enabled) {
             layer.effect.update(&ctx, &layer.params);
+            changed |= Self::sync_specs(layer);
         }
+        let problems = self.assets.scripts.problems_version();
+        if problems != self.problems_seen {
+            self.problems_seen = problems;
+            changed = true;
+        }
+        changed
     }
 
     /// Samples every enabled device at its LED positions, applies brightness and gamma,
@@ -488,7 +537,7 @@ impl Scene {
 
     /// Whether any shown layer follows sound, so something has to be listening to it.
     pub fn uses_audio(&self) -> bool {
-        self.layers.iter().any(|l| l.enabled && l.def.audio)
+        self.layers.iter().any(|l| l.enabled && l.follows_sound())
     }
 
     /// The enabled layers laid over each other, whatever devices they are aimed at.

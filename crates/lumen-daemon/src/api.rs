@@ -17,6 +17,9 @@
 //! PUT    /api/presets/{name}    save the current look; POST .../apply, DELETE
 //! PUT    /api/layouts/{name}    save the current arrangement; POST .../apply, DELETE
 //! POST   /api/layout/reset      pack all devices onto the canvas again
+//! GET    /api/scripts/{name}    the script's source; PUT {"source"} saves it and says what is wrong; DELETE
+//! POST   /api/script-check      {"source"}   check a script without saving it
+//! GET    /api/script-examples   the scripts that come with the program
 //! PUT    /api/audio             {"source": "system" | "demo"}        what the sound effects listen to
 //! PUT    /api/images/{name}     ?width&height&delays, body: raw RGB frames  keep a picture; DELETE removes it
 //! GET    /api/backends          connection status of every backend
@@ -53,6 +56,7 @@ use crate::config::{
 use crate::engine::{Command, CommandError, DevicePatch, SettingsPatch, Snapshot};
 use crate::guard::{self, Guard};
 use crate::pictures::PictureError;
+use crate::scripts::{CheckReport, ScriptInfo, ScriptStoreError};
 use lumen_core::images::{ImageError, ImageInfo, MAX_IMAGE_BYTES};
 
 pub struct ApiError {
@@ -119,6 +123,8 @@ struct FullState<'a> {
     images: Vec<ImageInfo>,
     /// Listening to the sound playing on the computer.
     audio: AudioStatus,
+    /// The scripts that were written, and what is wrong with them.
+    scripts: Vec<ScriptInfo>,
 }
 
 #[derive(Serialize)]
@@ -146,6 +152,7 @@ pub fn state_json(app: &App) -> String {
     let full = FullState {
         images: app.pictures.library().list(),
         audio: app.audio.status(),
+        scripts: app.scripts.list(),
         snapshot: &snapshot,
         settings: Settings { device_fps: app.persist.read(|c| c.device_fps) },
         backends: app.manager.statuses(),
@@ -393,6 +400,87 @@ fn locate(app: &App, id: &str, spec: Option<LocateSpec>) -> ApiResult<StatusCode
             Err(ApiError::new(StatusCode::NOT_FOUND, format!("there is no connected device '{id}' to light; is OpenRGB connected?")))
         }
     }
+}
+
+// ---- scripts ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScriptBody {
+    source: String,
+}
+
+fn script_error(e: ScriptStoreError) -> ApiError {
+    use lumen_core::script::ScriptLibraryError as L;
+    let status = match &e {
+        ScriptStoreError::Library(L::BadName) => StatusCode::BAD_REQUEST,
+        ScriptStoreError::Library(L::TooBig(_)) => StatusCode::PAYLOAD_TOO_LARGE,
+        ScriptStoreError::Library(L::TooMany) => StatusCode::CONFLICT,
+        ScriptStoreError::Disk(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    ApiError::new(status, e.to_string())
+}
+
+async fn get_script(State(app): State<Arc<App>>, Path(name): Path<String>) -> ApiResult<Json<serde_json::Value>> {
+    let source = app.scripts.source(&name).ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("there is no script '{name}'")))?;
+    Ok(Json(serde_json::json!({ "name": name, "source": source })))
+}
+
+/// Saves a script and says what is wrong with it. A script that is wrong is still saved (so it can be
+/// finished a little at a time) and the answer says where: `{"ok": false, "error": {"message", "line",
+/// "column"}}`. A script that is running is replaced at once; if the new one does not compile, the old
+/// one keeps running.
+async fn put_script(
+    State(app): State<Arc<App>>,
+    Path(name): Path<String>,
+    req: Result<Json<ScriptBody>, JsonRejection>,
+) -> ApiResult<Json<CheckReport>> {
+    let ScriptBody { source } = body(req)?;
+    let store = app.scripts.clone();
+    let report = tokio::task::spawn_blocking(move || store.put(&name, &source))
+        .await
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    // Even if it could not be written to disk it may be in use now: tell the UI.
+    let _ = app.changes.send(());
+    Ok(Json(report.map_err(script_error)?))
+}
+
+async fn delete_script(State(app): State<Arc<App>>, Path(name): Path<String>) -> ApiResult<StatusCode> {
+    let store = app.scripts.clone();
+    let wanted = name.clone();
+    let had = tokio::task::spawn_blocking(move || store.delete(&wanted))
+        .await
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(script_error)?;
+    let _ = app.changes.send(());
+    if had {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::new(StatusCode::NOT_FOUND, format!("there is no script '{name}'")))
+    }
+}
+
+/// Checks a script without saving it or running it: for showing mistakes while it is being typed.
+async fn check_script(req: Result<Json<ScriptBody>, JsonRejection>) -> ApiResult<Json<CheckReport>> {
+    let ScriptBody { source } = body(req)?;
+    if source.len() > lumen_core::script::MAX_SOURCE_BYTES {
+        return Err(ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("that script is {} bytes; the limit is {}", source.len(), lumen_core::script::MAX_SOURCE_BYTES),
+        ));
+    }
+    Ok(Json(CheckReport::of(&source)))
+}
+
+#[derive(Serialize)]
+struct ExampleInfo {
+    name: &'static str,
+    description: &'static str,
+    source: &'static str,
+}
+
+async fn script_examples() -> Json<Vec<ExampleInfo>> {
+    Json(lumen_core::script::EXAMPLES.iter().map(|e| ExampleInfo { name: e.name, description: e.description, source: e.source }).collect())
 }
 
 // ---- sound -----------------------------------------------------------------------------
@@ -697,6 +785,9 @@ pub fn router(app: Arc<App>, guard: Guard, web_dir: Option<std::path::PathBuf>) 
         .route("/api/effect", put(set_effect))
         .route("/api/effect/params", patch(set_params))
         .route("/api/audio", put(put_audio))
+        .route("/api/scripts/{name}", get(get_script).put(put_script).delete(delete_script))
+        .route("/api/script-check", post(check_script))
+        .route("/api/script-examples", get(script_examples))
         .route("/api/layers", post(add_layer))
         .route("/api/layers/{id}", patch(patch_layer).delete(delete_layer))
         .route("/api/layers/{id}/move", post(move_layer))

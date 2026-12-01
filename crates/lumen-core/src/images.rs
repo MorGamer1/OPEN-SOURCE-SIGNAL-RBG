@@ -262,6 +262,8 @@ pub struct Assets {
     pub images: Arc<ImageLibrary>,
     /// What the sound playing on the computer is doing (silence unless something captures it).
     pub audio: Arc<crate::audio::AudioFeed>,
+    /// The scripts people wrote, for the script effect to run.
+    pub scripts: Arc<crate::script::ScriptLibrary>,
 }
 
 #[cfg(test)]

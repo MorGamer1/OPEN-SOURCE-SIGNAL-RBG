@@ -1,4 +1,4 @@
-import type { AudioSource, DaemonState, DevicePatch, EffectInfo, LayerPatch, LocateRun, NewBackend, ParamValue, PartConfig, SettingsPatch } from './types';
+import type { AudioSource, DaemonState, ScriptExample, ScriptReport, DevicePatch, EffectInfo, LayerPatch, LocateRun, NewBackend, ParamValue, PartConfig, SettingsPatch } from './types';
 
 /** A request the daemon refused. `message` is the daemon's own explanation. */
 export class ApiError extends Error {
@@ -81,6 +81,23 @@ export const api = {
   },
   /** Chooses what the sound effects listen to. */
   setAudioSource: (source: AudioSource) => send('PUT', '/api/audio', { source }),
+  /** The source of a script. */
+  getScript: async (name: string) => {
+    const res = await request('GET', `/api/scripts/${encodeURIComponent(name)}`);
+    return (await res.json()) as { name: string; source: string };
+  },
+  /** Saves a script (a script that is wrong is saved too) and says what is wrong with it. */
+  putScript: async (name: string, source: string) => {
+    const res = await request('PUT', `/api/scripts/${encodeURIComponent(name)}`, { source });
+    return (await res.json()) as ScriptReport;
+  },
+  deleteScript: (name: string) => send('DELETE', `/api/scripts/${encodeURIComponent(name)}`),
+  /** Checks a script without saving it. */
+  checkScript: async (source: string) => {
+    const res = await request('POST', '/api/script-check', { source });
+    return (await res.json()) as ScriptReport;
+  },
+  scriptExamples: () => read<ScriptExample[]>('/api/script-examples'),
   deleteImage: (name: string) => send('DELETE', `/api/images/${encodeURIComponent(name)}`),
   resetLayout: () => send('POST', '/api/layout/reset'),
   /** Saves the current look under a name (replacing one with that name). */
