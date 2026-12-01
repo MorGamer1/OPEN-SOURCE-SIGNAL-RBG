@@ -28,9 +28,9 @@ Version 0.1. What is solid, and what is not:
 
 | | |
 |---|---|
-| Built in | Rust daemon, OpenRGB client, 10 effects (one shows your own pictures, two follow sound, one runs your own scripts), layers, a script editor, web UI, REST + WebSocket API |
-| Tested | 364 Rust tests, 74 web unit tests, browser walk-throughs against the real daemon and a pretend OpenRGB |
-| **Not tested** | A real OpenRGB server and real hardware. The OpenRGB client was written from OpenRGB's published protocol and checked against a mock server written for this project. |
+| Built in | Rust daemon, OpenRGB client, Govee lights over the LAN, 10 effects (one shows your own pictures, two follow sound, one runs your own scripts), layers, a script editor, web UI, REST + WebSocket API |
+| Tested | 396 Rust tests, 81 web unit tests, browser walk-throughs against the real daemon with a pretend OpenRGB and a pretend Govee light |
+| **Not tested** | A real Govee light (only a pretend one). A real OpenRGB server and real hardware. The OpenRGB client was written from OpenRGB's published protocol and checked against a mock server written for this project. |
 | **Not tested** | Windows and macOS. Everything was built and run on Linux. The code has no Linux-only parts, but nobody has tried yet. |
 | Not built yet | Running SignalRGB-style HTML "lightscript" effects (your own scripts use Rhai instead), talking to USB devices directly, login (see [Roadmap](#roadmap)) |
 
@@ -154,6 +154,29 @@ after about 20 seconds if you close the page):
 
 In the text list these are written after `ring`: `Fan 1, 1, 12, ring, top 4, counter-clockwise`
 (`top 4` is the fourth LED of that part). Both are saved with the part.
+
+### Govee lights
+
+OpenLumen can drive Govee lights over your Wi-Fi, with no account and no internet, through Govee's own
+LAN control. Each light shows up as **one device with one LED** that you place on the plot like any
+other, and it takes the colour the effect has where it sits.
+
+1. In the **Govee Home** app, open each light's **Device Settings** and switch on the **LAN switch**.
+   Only some models have it. If a model on Govee's supported list shows no switch, unplug the light,
+   plug it in again and wait about half an hour.
+2. In OpenLumen press **Add connection** and choose **Govee lights**. The lights are found by
+   themselves within a few seconds and appear under the connection. Name the addresses of the lights
+   only if they are not found (some networks do not carry the search message); your router's device
+   list shows them.
+3. Move each light to where it should sit on the plot. Use layers to give a light its own effect.
+
+What to know: the light is told its colour **at most ten times a second** (Govee does not say how
+fast a light can take it), so fast effects look steppier than on a strip. Before OpenLumen changes a
+light it asks the light how it is, and **puts it back that way when OpenLumen stops**. OpenLumen
+listens on UDP port 4002 while a Govee connection exists, so Windows may ask whether to allow it
+through the firewall. A single colour is all a light is given: the parts of a strip cannot be lit
+one by one. It has been tested against a pretend Govee light, **not against a real one yet**. The
+protocol facts and their source are in [docs/govee-notes.md](docs/govee-notes.md).
 
 ### Presets and layouts
 
@@ -311,7 +334,8 @@ defaults and out-of-range numbers are clamped.
   "gamma": 1.0,
   "backends": [
     { "kind": "openrgb", "id": "openrgb", "host": "127.0.0.1", "port": 6742 },
-    { "kind": "openrgb", "id": "desk-pc", "host": "192.168.1.20" }
+    { "kind": "openrgb", "id": "desk-pc", "host": "192.168.1.20" },
+    { "kind": "govee", "id": "govee", "addresses": ["192.168.1.23"] }
   ],
   "effect": { "id": "plasma", "params": { "speed": 4 } },
   "audio": { "source": "system" },
@@ -379,6 +403,9 @@ to have open from using that door: requests must carry a loopback `Host`, and a
 browser `Origin` must be OpenLumen itself (or the Vite dev server). The details, and
 what that does not protect against, are in [docs/security.md](docs/security.md).
 
+A Govee connection also listens on UDP port 4002 on every network adapter, to hear the lights
+answer; see [docs/security.md](docs/security.md) for what that allows.
+
 If you put it on your network (`--listen 0.0.0.0:7878`), anybody on that network
 can change your lights. Put it behind a reverse proxy that does authentication, or
 do not do it.
@@ -414,6 +441,7 @@ point it somewhere else.
 More:
 
 - [docs/architecture.md](docs/architecture.md): how a frame travels, threads, decisions, how to add an effect or a backend
+- [docs/govee-notes.md](docs/govee-notes.md): the Govee LAN messages OpenLumen uses, and where they come from
 - [docs/scripting.md](docs/scripting.md): write your own effects in code: the language, the canvas, sound, settings, a cookbook
 - [docs/api.md](docs/api.md): every REST endpoint, the WebSocket messages and the binary preview format
 - [docs/openrgb-protocol-notes.md](docs/openrgb-protocol-notes.md): the parts of the OpenRGB protocol we use
@@ -456,8 +484,9 @@ These numbers say nothing about USB latency, which was not measured.
    for the licence side).
 5. **Optional access token** so the API can be used safely from other computers.
 6. **Packaging**: a single installer, start with Windows, tray icon.
-7. **Govee lights** (requested): a separate backend, built from Govee's public API documentation.
-   Not started.
+7. **Govee lights**: built (LAN control, one colour per light, from Govee's public guide), but only
+   tried against a pretend light. Not built: Govee's cloud API, and lighting a strip's parts one by
+   one (Govee's guide does not describe it).
 
 ## Clean-room statement
 

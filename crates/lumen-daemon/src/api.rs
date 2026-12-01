@@ -677,6 +677,7 @@ async fn reset_layout(State(app): State<Arc<App>>) -> ApiResult<StatusCode> {
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 enum NewBackend {
     Openrgb { id: Option<String>, host: Option<String>, port: Option<u16> },
+    Govee { id: Option<String>, addresses: Option<Vec<String>> },
     Sim { id: Option<String> },
 }
 
@@ -693,6 +694,11 @@ async fn add_backend(
             id: id.unwrap_or_else(|| app.manager.free_id("openrgb")),
             host: host.unwrap_or_else(|| "127.0.0.1".into()),
             port: port.unwrap_or(lumen_openrgb::proto::DEFAULT_PORT),
+        },
+        NewBackend::Govee { id, addresses } => BackendConfig::Govee {
+            id: id.unwrap_or_else(|| app.manager.free_id("govee")),
+            addresses: addresses.unwrap_or_default().into_iter().map(|a| a.trim().to_string()).collect(),
+            ports: None,
         },
         NewBackend::Sim { id } => BackendConfig::Sim { id: id.unwrap_or_else(|| app.manager.free_id("sim")) },
     };

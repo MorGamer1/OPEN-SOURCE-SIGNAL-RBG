@@ -44,6 +44,14 @@ if you do not develop the UI.
   anything: the API is open to everybody who can reach the port. Do not do this on a network you do not fully trust,
   and never on the internet. If you need remote access, put a reverse proxy with
   authentication and TLS in front and keep OpenLumen on loopback.
+- **The Govee connection.** While a Govee connection exists the daemon listens on UDP port 4002 on **every
+  network adapter**, to hear the lights answer, and sends Govee's scan to the multicast group `239.255.255.250`. Anyone
+  on the same network can send datagrams to that port. What they can do is limited: an answer is only used
+  if it is JSON in the shape Govee documents *and* the address it names is the address it came from, at most 64 lights
+  are kept, and the only thing the daemon then does with such an address is send that machine light-control messages
+  (UDP port 4003). They cannot reach other machines through it, read anything, or change settings. Govee's LAN
+  control has no authentication and no encryption either, so anyone on the network can also control the lights directly;
+  that is Govee's design, not something OpenLumen adds. Without a Govee connection none of this is open.
 - **The OpenRGB connection.** OpenRGB's SDK server has no authentication either. If you run
   it for another computer, it is open to that network.
 - **Denial of service.** There are no rate limits. Requests are validated and bounded

@@ -83,11 +83,14 @@ export default function App() {
                 <div className="max-w-sm border border-hairline bg-panel/95 p-5 text-left">
                   <h2 className="text-title font-semibold">Nothing to light up yet</h2>
                   <p className="mt-1 text-muted">
-                    Connect to an OpenRGB server to find your hardware, or add virtual devices to try effects and layouts first.
+                    Connect to an OpenRGB server to find your hardware, add Govee lights, or add virtual devices to try effects and layouts first.
                   </p>
                   <div className="mt-4 flex flex-wrap gap-2">
                     <button type="button" className="btn btn-primary" onClick={() => setDialog('openrgb')}>
                       Connect to OpenRGB
+                    </button>
+                    <button type="button" className="btn" onClick={() => setDialog('govee')}>
+                      Add Govee lights
                     </button>
                     <button type="button" className="btn" onClick={() => setDialog('sim')}>
                       Add virtual devices

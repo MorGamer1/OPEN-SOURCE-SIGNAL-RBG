@@ -61,7 +61,11 @@ function ConnectionGroup({ backend, devices, selectedId, onSelect }: { backend: 
         <div className="min-w-0 flex-1">
           <p className="truncate font-medium">{backend.id}</p>
           <p className="text-meta text-muted">
-            {backend.kind === 'openrgb' ? `OpenRGB at ${backend.address ?? 'unknown address'}` : 'Virtual devices for trying things out'}
+            {backend.kind === 'openrgb'
+              ? `OpenRGB at ${backend.address ?? 'unknown address'}`
+              : backend.kind === 'govee'
+                ? 'Govee lights on your network'
+                : 'Virtual devices for trying things out'}
           </p>
         </div>
         <button type="button" className={`btn btn-quiet ${confirming ? '!text-fault' : ''}`} onClick={remove} aria-label={`Remove connection ${backend.id}`}>
@@ -76,7 +80,9 @@ function ConnectionGroup({ backend, devices, selectedId, onSelect }: { backend: 
         </div>
       )}
       {note.tone === 'wait' && <p className="px-4 pt-1 pl-[2.375rem] text-meta text-muted">{note.headline}</p>}
-      {note.tone === 'ok' && devices.length === 0 && <p className="px-4 pt-1 pl-[2.375rem] text-meta text-muted">Connected, but it reports no devices.</p>}
+      {note.tone === 'ok' && devices.length === 0 && (
+        <p className="px-4 pt-1 pl-[2.375rem] text-meta text-muted">{backend.kind === 'govee' ? backend.message : 'Connected, but it reports no devices.'}</p>
+      )}
 
       <ul className="m-0 mt-1 list-none p-0">
         {devices.map((d) => (

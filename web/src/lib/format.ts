@@ -69,5 +69,23 @@ export function describeBackend(b: Backend): BackendNote {
   }
 }
 
+const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$/;
+
+/** Most addresses of lights that a Govee connection can name, same as the daemon. */
+export const MAX_GOVEE_ADDRESSES = 32;
+
+/**
+ * Reads the addresses typed for a Govee connection: separated by spaces, commas or new lines.
+ * `bad` is the first thing that is not an IPv4 address like 192.168.1.23 (or says there are too many).
+ */
+export function parseAddresses(text: string): { addresses: string[]; bad: string | null } {
+  const addresses: string[] = [];
+  for (const word of text.split(/[\s,;]+/).filter(Boolean)) {
+    if (!IPV4.test(word)) return { addresses, bad: word };
+    if (!addresses.includes(word)) addresses.push(word);
+  }
+  return { addresses, bad: addresses.length > MAX_GOVEE_ADDRESSES ? `more than ${MAX_GOVEE_ADDRESSES} addresses` : null };
+}
+
 /** Valid ids for a new connection, same rule as the daemon. */
 export const BACKEND_ID = /^[a-z0-9][a-z0-9_-]{0,31}$/;

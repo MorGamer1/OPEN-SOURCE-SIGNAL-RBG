@@ -415,6 +415,10 @@ spot, scanning left to right and top to bottom.
 curl -X POST localhost:7878/api/backends -H 'content-type: application/json' \
      -d '{"kind": "openrgb", "id": "desk-pc", "host": "192.168.1.20", "port": 6742}'
 
+# Govee lights on this network (found by themselves; "addresses" is optional)
+curl -X POST localhost:7878/api/backends -H 'content-type: application/json' \
+     -d '{"kind": "govee", "addresses": ["192.168.1.23"]}'
+
 # five virtual devices
 curl -X POST localhost:7878/api/backends -H 'content-type: application/json' -d '{"kind": "sim"}'
 
@@ -428,6 +432,17 @@ starting with a letter or digit. A duplicate id is `409`. `POST` answers `201` w
 new connection's status, which starts as `connecting`: the connection is made in the
 background, and a server that is not running is not an error here; the status says so.
 Removing a connection removes its devices from the plot.
+
+**Govee lights** (`kind: "govee"`, ids default to `govee`, `govee-2`, ...): the connection scans the local
+network and each light that answers becomes a device with one LED (`kind: "light"`, name like `Govee H6199 724E`,
+id `<connection>:<light's identity as a slug>`). `addresses` is an optional list of IPv4 addresses of lights to
+talk to directly, for networks that do not carry the scan; an entry that is not an IPv4 address is `400`, as are more
+than 32 entries and any unknown field. The status of the connection is `connected` once it listens, and its
+`message` says how many lights it found (or, with none, that LAN control has to be switched on in the Govee Home
+app). `error` means it could not listen on UDP port 4002 (another program has it, or another Govee connection: only one can run at a time) and it retries. Lights come and
+go as they answer: one that is silent for 75 seconds leaves the device list and returns when it answers. A light
+cannot be split into parts, and `/api/locate` does not apply to it. See [govee-notes.md](govee-notes.md) for the
+protocol and what OpenLumen does with it.
 
 ## WebSocket
 

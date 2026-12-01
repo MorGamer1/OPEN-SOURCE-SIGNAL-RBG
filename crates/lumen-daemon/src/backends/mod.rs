@@ -4,6 +4,7 @@
 //! frames the engine publishes there. Any number can run at once (several OpenRGB servers,
 //! virtual devices); each reconnects on its own and none can stall another.
 
+pub mod govee;
 pub mod layout;
 pub mod locate;
 pub mod openrgb;
@@ -111,6 +112,14 @@ fn validate(cfg: &BackendConfig) -> Result<(), BackendError> {
     if !valid_id(cfg.id()) {
         return Err(BackendError::BadId(cfg.id().to_string()));
     }
+    if let BackendConfig::Govee { addresses, .. } = cfg {
+        if addresses.len() > 32 {
+            return Err(BackendError::Invalid("at most 32 Govee addresses can be named".into()));
+        }
+        if let Some(bad) = addresses.iter().find(|a| a.parse::<std::net::Ipv4Addr>().is_err()) {
+            return Err(BackendError::Invalid(format!("'{bad}' is not an IPv4 address like 192.168.1.23")));
+        }
+    }
     if let BackendConfig::Openrgb { host, port, .. } = cfg {
         if host.is_empty() || host.len() > 253 || host.chars().any(|c| c.is_whitespace() || c.is_control()) {
             return Err(BackendError::Invalid(format!("'{host}' is not a valid host name or address")));
@@ -168,7 +177,7 @@ impl Manager {
 
         let address = match &cfg {
             BackendConfig::Openrgb { host, port, .. } => Some(format!("{host}:{port}")),
-            BackendConfig::Sim { .. } => None,
+            BackendConfig::Govee { .. } | BackendConfig::Sim { .. } => None,
         };
         lock(&self.status).insert(
             id.clone(),
@@ -181,6 +190,13 @@ impl Manager {
                 let (control, commands) = mpsc::unbounded_channel();
                 let inputs = openrgb::Inputs { fps: self.device_fps.subscribe(), splits: self.splits.subscribe(), commands };
                 let task = tokio::spawn(openrgb::run(id, host, port, hub, handle, inputs));
+                (task, Some(control))
+            }
+            BackendConfig::Govee { id, addresses, ports } => {
+                let (control, commands) = mpsc::unbounded_channel();
+                let inputs = govee::Inputs { fps: self.device_fps.subscribe(), commands };
+                let addresses = addresses.iter().filter_map(|a| a.parse().ok()).collect();
+                let task = tokio::spawn(govee::run(id, addresses, ports.unwrap_or_default(), hub, handle, inputs));
                 (task, Some(control))
             }
             BackendConfig::Sim { id } => (tokio::spawn(sim::run(id, hub, handle)), None),

@@ -155,7 +155,7 @@ export type BackendPhase = 'connecting' | 'connected' | 'error';
 
 export interface Backend {
   id: string;
-  kind: 'openrgb' | 'sim';
+  kind: 'openrgb' | 'govee' | 'sim';
   state: BackendPhase;
   message: string;
   devices: number;
@@ -255,4 +255,7 @@ export interface SettingsPatch {
   device_fps?: number;
 }
 
-export type NewBackend = { kind: 'openrgb'; id?: string; host?: string; port?: number } | { kind: 'sim'; id?: string };
+export type NewBackend =
+  | { kind: 'openrgb'; id?: string; host?: string; port?: number }
+  | { kind: 'govee'; id?: string; addresses?: string[] }
+  | { kind: 'sim'; id?: string };

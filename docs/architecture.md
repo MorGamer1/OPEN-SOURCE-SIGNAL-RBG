@@ -169,6 +169,26 @@ without being asked. `Effect::wants_audio()` is true for a script that reads sou
 The daemon's `ScriptStore` (`lumen-daemon/src/scripts.rs`) owns the files (`scripts/<name>-<hash>.rhai`, the name
 on a `//! name:` first line, written through a temporary file) and the API. The core opens no files.
 
+## The Govee backend (`backends/govee.rs`)
+
+One task per connection, for Govee lights on the local network. `docs/govee-notes.md` has the protocol. It binds
+one UDP socket on port 4002, sends from it and listens on it, so an answer finds its way back to whichever port
+the light uses. Every 30 seconds (and again 2 seconds after the start) it sends Govee's scan to the multicast group;
+each light that answers (and whose answer names its own address) becomes a hub device with one LED. A light that is
+quiet for 75 seconds leaves the hub and returns when it answers. Lights named in the connection are asked for their
+state directly instead (for networks that do not carry multicast).
+
+Frames work as for OpenRGB: the engine publishes the newest colour of each device to the hub and wakes the task.
+A changed colour goes out at most 10 times a second per light (and never faster than the engine's `device_fps`); the
+same colour is repeated every 5 seconds because UDP can lose a message and a light does not confirm one. Black is
+`turn 0`; the first colour sends `turn 1`, `brightness 100` and the colour. The state a light was in is read
+(`devStatus`) before the first change and kept for the life of the connection, even while the light is away,
+so `Control::Restore` at shutdown can put brightness, colour or temperature and on/off back, and then the task
+sends nothing more. The protocol (message builders and tolerant parsers) is the `proto` module in the same file and
+is tested against the examples in Govee's guide; the task's behaviour is tested against a fake light on loopback
+(`backends/govee/tests.rs`) and the whole daemon in `tests/govee.rs`. `GoveePorts` (config) makes the ports
+changeable for those tests only.
+
 ## Decisions
 
 | Decision | Why | What it costs |
@@ -180,6 +200,7 @@ on a `//! name:` first line, written through a temporary file) and the API. The 
 | Loopback only, no login | The simplest safe model for a personal tool. | See [security.md](security.md): it must not be exposed to a network as it is. |
 | Device ids from names | OpenRGB (protocol 5 and below) gives devices no permanent identity. | Renaming a device in OpenRGB makes OpenLumen see a new device. |
 | Scripts in Rhai, not JavaScript or Lua | Rhai is written in Rust and embeds without a separate runtime. It can be sealed (no files, clock or network unless added) and stopped (operation limit, size caps), which a script written by the user needs. | A small, less common language. It brings a dependency under MPL-2.0 (see [licences.md](licences.md#the-exceptions)). Speed is below a JIT: heavy per-LED formulas cost, and `draw` is the cheap way to make a rich effect. |
+| Govee lights through their LAN control, one LED each | The LAN guide documents one colour per light and nothing for strip parts; it needs no account or key, and works with the internet off. | No per-segment control of strips. Only models with the LAN switch work. The rate (10 a second) is a guess because the guide gives none. The cloud API (key, rate limits, internet) is not used. |
 | One shared canvas, fixed 320 x 200 | Same idea as SignalRGB's canvas: every effect and every layout speaks the same coordinates, and layouts do not depend on the effect. | The canvas aspect ratio is not configurable yet. |
 
 ## Adding things
@@ -210,6 +231,7 @@ rejected (`deny_unknown_fields`): it turns typos into clear errors.
 | `lumen-openrgb` unit tests, `tests/client.rs`, `tests/crosscheck.rs` | framing; parsing for protocol versions 0 to 5; version negotiation; timeouts and hang-ups; concurrent requests; truncated data (every truncation is an error, never a panic). `crosscheck.rs` also checks our packets against an independent client library (protocol 3 only). A scripted mock server lives in `tests/common`. |
 | `lumen-core` script tests | the sandbox (no files or clock, endless loops stopped, `eval` off), every drawing call, colours, settings and their mistakes, sound, the shipped examples, errors with line numbers |
 | `lumen-daemon` unit tests | hub, layout derivation, guard, persistence, preview encoding, engine behaviour |
+| `lumen-daemon` Govee tests | the messages against the examples in Govee's guide, every kind of junk answer, discovery, a light that goes quiet and returns, named addresses, a taken port, the 64-light cap, colours and their rate, repeats, off and on, restoring at shutdown (and not restoring what was never read or never changed). `tests/govee.rs` runs the whole daemon against a fake light on loopback |
 | `lumen-daemon/tests/e2e.rs` | the whole daemon against the mock OpenRGB server: frames on the wire, reconnect, hot-plug, two servers, API validation, the guard on the real router, WebSocket state and preview frames |
 | `web` (vitest) | geometry and hit-testing, throttling, preview frame decoder (against a frame captured from the real daemon) |
 

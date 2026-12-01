@@ -18,6 +18,28 @@ fn default_port() -> u16 {
     lumen_openrgb::proto::DEFAULT_PORT
 }
 
+/// The UDP ports of Govee's LAN API, and where the scan goes. Govee fixes them (see
+/// `docs/govee-notes.md`), so a settings file never needs this; it exists so tests can run a
+/// pretend light on free ports.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GoveePorts {
+    /// Where lights listen for the scan.
+    pub scan: u16,
+    /// Where this program listens for answers (and sends from).
+    pub listen: u16,
+    /// Where lights listen for commands.
+    pub control: u16,
+    /// Send the scan here instead of to Govee's multicast group.
+    pub scan_to: Option<std::net::Ipv4Addr>,
+}
+
+impl Default for GoveePorts {
+    fn default() -> Self {
+        Self { scan: 4001, listen: 4002, control: 4003, scan_to: None }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum BackendConfig {
@@ -29,6 +51,15 @@ pub enum BackendConfig {
         #[serde(default = "default_port")]
         port: u16,
     },
+    /// Govee lights on the local network (Govee's LAN API): found by a scan, plus any `addresses`
+    /// to talk to directly.
+    Govee {
+        id: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        addresses: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ports: Option<GoveePorts>,
+    },
     /// Built-in virtual devices for trying the app without hardware.
     Sim { id: String },
 }
@@ -36,13 +67,14 @@ pub enum BackendConfig {
 impl BackendConfig {
     pub fn id(&self) -> &str {
         match self {
-            Self::Openrgb { id, .. } | Self::Sim { id } => id,
+            Self::Openrgb { id, .. } | Self::Govee { id, .. } | Self::Sim { id } => id,
         }
     }
 
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Openrgb { .. } => "openrgb",
+            Self::Govee { .. } => "govee",
             Self::Sim { .. } => "sim",
         }
     }

@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api } from '../api/client';
-import { BACKEND_ID } from '../lib/format';
+import { BACKEND_ID, parseAddresses } from '../lib/format';
 import { describeError } from '../state/toasts';
 import { Field, Lamp } from './ui';
 
-export type ConnectionKind = 'openrgb' | 'sim';
+export type ConnectionKind = 'openrgb' | 'govee' | 'sim';
 
 interface Props {
   /** `null` keeps the dialog closed. */
@@ -18,6 +18,7 @@ export function ConnectionDialog({ kind, onClose }: Props) {
   const [name, setName] = useState('');
   const [host, setHost] = useState('127.0.0.1');
   const [port, setPort] = useState('6742');
+  const [addresses, setAddresses] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -44,6 +45,13 @@ export function ConnectionDialog({ kind, onClose }: Props) {
     let body: Parameters<typeof api.addBackend>[0];
     if (choice === 'sim') {
       body = { kind: 'sim', id: id || undefined };
+    } else if (choice === 'govee') {
+      const parsed = parseAddresses(addresses);
+      if (parsed.bad) {
+        setError(`"${parsed.bad}" is not an address like 192.168.1.23. Leave the box empty to let OpenLumen find the lights itself.`);
+        return;
+      }
+      body = { kind: 'govee', id: id || undefined, addresses: parsed.addresses.length ? parsed.addresses : undefined };
     } else {
       const portNumber = Number(port);
       if (!Number.isInteger(portNumber) || portNumber < 1 || portNumber > 65535) {
@@ -74,6 +82,12 @@ export function ConnectionDialog({ kind, onClose }: Props) {
         <fieldset className="m-0 grid gap-2 border-0 p-0">
           <legend className="sr-only">Kind of connection</legend>
           <Choice checked={choice === 'openrgb'} onSelect={() => setChoice('openrgb')} title="OpenRGB server" text="Controls the hardware OpenRGB supports. It can run on this PC or on another one." />
+          <Choice
+            checked={choice === 'govee'}
+            onSelect={() => setChoice('govee')}
+            title="Govee lights"
+            text="Govee lights on your Wi-Fi, found by themselves. Each one shows as a single light you can place on the plot."
+          />
           <Choice checked={choice === 'sim'} onSelect={() => setChoice('sim')} title="Virtual devices" text="A keyboard, strip, fans and mouse that exist only on screen, to try effects and layouts." />
         </fieldset>
 
@@ -87,8 +101,31 @@ export function ConnectionDialog({ kind, onClose }: Props) {
           </>
         )}
 
+        {choice === 'govee' && (
+          <>
+            <p className="text-meta text-muted">
+              In the Govee Home app, open each light's Device Settings and switch on the <strong className="font-medium text-text">LAN switch</strong>. Only some models have it. OpenLumen
+              listens on UDP port 4002, so Windows may ask to allow it through the firewall.
+            </p>
+            <Field label="Addresses (optional)">
+              {(id) => (
+                <input
+                  id={id}
+                  className="field"
+                  value={addresses}
+                  placeholder="192.168.1.23, 192.168.1.24"
+                  onChange={(e) => setAddresses(e.currentTarget.value)}
+                  spellCheck={false}
+                  autoComplete="off"
+                />
+              )}
+            </Field>
+            <p className="-mt-2 text-meta text-muted">Only if the lights are not found: some networks do not carry the search message. Your router's device list shows each light's address.</p>
+          </>
+        )}
+
         <Field label="Name (optional)">
-          {(id) => <input id={id} className="field" value={name} placeholder={choice === 'sim' ? 'sim' : 'openrgb'} onChange={(e) => setName(e.currentTarget.value)} spellCheck={false} autoComplete="off" />}
+          {(id) => <input id={id} className="field" value={name} placeholder={choice === 'sim' ? 'sim' : choice === 'govee' ? 'govee' : 'openrgb'} onChange={(e) => setName(e.currentTarget.value)} spellCheck={false} autoComplete="off" />}
         </Field>
 
         {error && (
